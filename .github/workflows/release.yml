@@ -66,8 +66,21 @@ jobs:
 
       # Automatically submits lapidesk.exe to SignPath.io once SIGNPATH_API_TOKEN & SIGNPATH_ORG_ID
       # are configured in GitHub Repository Secrets after SignPath OSS approval.
+      - name: Check SignPath secrets
+        id: signpath_check
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ secrets.SIGNPATH_ORG_ID }}
+        run: |
+          if ($env:SP_TOKEN -and $env:SP_ORG) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Submit signing request to SignPath.io
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORG_ID != '' }}
+        if: steps.signpath_check.outputs.enabled == 'true'
         uses: signpath/github-action-submit-signing-request@v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
