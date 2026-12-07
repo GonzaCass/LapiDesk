@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+lapidesk_config.json
+.DS_Store
+Thumbs.db

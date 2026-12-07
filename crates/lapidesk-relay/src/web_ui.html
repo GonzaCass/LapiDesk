@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>LapiDesk Web</title>
+<style>
+  :root {
+    --bg: #0a0c11;
+    --surface: #131721;
+    --inset: #0c0f16;
+    --border: #212838;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #3b82f6;
+    --cyan: #22d3ee;
+    --ok: #34d399;
+    --err: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; overflow: hidden; }
+  .center { display: flex; align-items: center; justify-content: center; height: 100%; padding: 16px; }
+  .card {
+    width: 100%; max-width: 390px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 16px; padding: 26px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.45);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 8px; background: #151b2e;
+    border: 1px solid var(--border); display: grid; place-items: center;
+    font-family: monospace; font-weight: 800; color: var(--cyan); font-size: 16px;
+  }
+  h1 { font-size: 19px; font-weight: 700; }
+  .sub { font-size: 12px; color: var(--muted); }
+  label { display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin: 14px 0 6px; letter-spacing: .04em; }
+  input {
+    width: 100%; height: 42px; background: var(--inset); border: 1px solid var(--border);
+    border-radius: 9px; color: var(--text); padding: 0 12px; font-size: 15px;
+    font-family: ui-monospace, Consolas, monospace; outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  button.primary {
+    width: 100%; height: 44px; margin-top: 18px; border: 0; border-radius: 9px;
+    background: var(--accent); color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  button.primary:hover { background: #4f92ff; }
+  .err { margin-top: 10px; font-size: 12.5px; color: var(--err); min-height: 18px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-top: 14px; }
+  .dot { width: 7px; height: 7px; border-radius: 99px; background: var(--ok); }
+  .recent-sec { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
+  .recent-title { font-size: 10.5px; font-weight: 700; color: var(--muted); letter-spacing: .05em; margin-bottom: 8px; }
+  .recent-list { display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto; }
+  .recent-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--inset); border-radius: 8px; padding: 7px 10px;
+  }
+  .recent-info { min-width: 0; }
+  .recent-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .recent-code { font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
+  .recent-actions { display: flex; gap: 4px; flex-shrink: 0; }
+  .mini-btn {
+    height: 26px; padding: 0 8px; border: 0; border-radius: 6px;
+    background: #222633; color: var(--text); font-size: 11.5px; cursor: pointer;
+  }
+  .mini-btn:hover { background: #2d3345; }
+
+  /* Viewer screen */
+  #viewer { display: none; flex-direction: column; height: 100%; width: 100%; }
+  .bar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    background: #0d1017; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 99px; font-size: 12px; font-weight: 600;
+    background: rgba(52,211,153,.14); color: var(--ok); border: 1px solid rgba(52,211,153,.35);
+  }
+  .btn {
+    height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--border);
+    background: #181d2a; color: var(--text); font-size: 12px; cursor: pointer;
+  }
+  .btn:hover { background: #232a3d; }
+  .btn.danger { background: #b91c1c; border-color: transparent; color: #fff; }
+  .spacer { flex: 1; }
+  .stage {
+    flex: 1; position: relative; background: #000; display: flex;
+    align-items: center; justify-content: center; overflow: hidden; touch-action: none;
+  }
+  canvas { max-width: 100%; max-height: 100%; object-fit: contain; cursor: default; }
+  .toast {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    background: #131721; border: 1px solid var(--cyan); color: var(--cyan);
+    padding: 8px 14px; border-radius: 9px; font-size: 12.5px; display: none; z-index: 20;
+  }
+  .kb-proxy { position: fixed; left: -9999px; opacity: 0; }
+</style>
+</head>
+<body>
+<div id="login" class="center">
+  <div class="card">
+    <div class="brand">
+      <div class="logo">&gt;_</div>
+      <div>
+        <h1>LapiDesk Web</h1>
+        <div class="sub">Control remoto seguro desde el navegador</div>
+      </div>
+    </div>
+    <label>ID DEL EQUIPO REMOTO</label>
+    <input id="code" placeholder="Ej: 286 646 858" autocomplete="off" />
+    <label>CONTRASEÑA</label>
+    <input id="pass" type="password" placeholder="Clave de 6 dígitos" />
+    <button class="primary" id="connectBtn">Conectar ahora</button>
+    <div class="err" id="errMsg"></div>
+    <div class="recent-sec" id="recentSec" style="display:none">
+      <div class="recent-title">CONEXIONES RECIENTES</div>
+      <div class="recent-list" id="recentList"></div>
+    </div>
+    <div class="badge"><span class="dot"></span> Conexión cifrada TLS 1.3 • Sin instalación</div>
+  </div>
+</div>
+
+<div id="viewer">
+  <div class="bar">
+    <span class="pill" id="hostPill">● Conectado</span>
+    <span id="monWrap"></span>
+    <button class="btn" onclick="sendCombo([0x5B,0x52])">Win+R</button>
+    <button class="btn" onclick="sendCombo([0x5B,0x09])">Win+Tab</button>
+    <button class="btn" onclick="sendCombo([0x12,0x09])">Alt+Tab</button>
+    <button class="btn" onclick="sendCombo([0x10,0x09])">Shift+Tab</button>
+    <button class="btn" onclick="sendCombo([0x5B])">Win</button>
+    <button class="btn" onclick="sendClipboardPrompt()">Pegar texto</button>
+    <button class="btn" onclick="focusMobileKb()">Teclado</button>
+    <div class="spacer"></div>
+    <button class="btn" onclick="toggleFs()">Pantalla completa</button>
+    <button class="btn danger" onclick="disconnect()">Desconectar</button>
+  </div>
+  <div class="stage" id="stage">
+    <canvas id="screen" tabindex="0"></canvas>
+  </div>
+</div>
+
+<input id="kbProxy" class="kb-proxy" autocomplete="off" />
+<div id="toast" class="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('screen');
+const ctx = canvas.getContext('2d');
+let ws = null;
+let screenW = 1920, screenH = 1080;
+let activeCode = '';
+
+function loadRecent() {
+  try { return JSON.parse(localStorage.getItem('lapidesk_recent') || '[]'); } catch { return []; }
+}
+function saveRecent(list) {
+  try { localStorage.setItem('lapidesk_recent', JSON.stringify(list.slice(0, 10))); } catch {}
+  renderRecent();
+}
+function fmtCode(c) {
+  return c.length === 9 ? `${c.slice(0,3)} ${c.slice(3,6)} ${c.slice(6,9)}` : c;
+}
+function rememberRecent(code, hostName) {
+  const list = loadRecent();
+  const prev = list.find(x => x.code === code);
+  const label = (prev && prev.custom) ? prev.label : (hostName || (prev ? prev.label : fmtCode(code)));
+  const filtered = list.filter(x => x.code !== code);
+  filtered.unshift({ code, label, custom: !!(prev && prev.custom) });
+  saveRecent(filtered);
+}
+function renameRecent(code) {
+  const list = loadRecent();
+  const item = list.find(x => x.code === code);
+  if (!item) return;
+  const alias = prompt('Alias para ' + fmtCode(code) + ':', item.label);
+  if (alias !== null && alias.trim()) {
+    item.label = alias.trim();
+    item.custom = true;
+    saveRecent(list);
+  }
+}
+function removeRecent(code) {
+  saveRecent(loadRecent().filter(x => x.code !== code));
+}
+function renderRecent() {
+  const list = loadRecent();
+  const sec = $('recentSec');
+  const el = $('recentList');
+  if (!list.length) { sec.style.display = 'none'; return; }
+  sec.style.display = 'block';
+  el.innerHTML = '';
+  list.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'recent-row';
+    row.innerHTML = `
+      <div class="recent-info">
+        <div class="recent-name"></div>
+        <div class="recent-code"></div>
+      </div>
+      <div class="recent-actions">
+        <button class="mini-btn" data-act="alias">Alias</button>
+        <button class="mini-btn" data-act="use">Usar</button>
+        <button class="mini-btn" data-act="del">×</button>
+      </div>`;
+    row.querySelector('.recent-name').textContent = item.label;
+    row.querySelector('.recent-code').textContent = fmtCode(item.code);
+    row.querySelector('[data-act="alias"]').onclick = () => renameRecent(item.code);
+    row.querySelector('[data-act="use"]').onclick = () => { $('code').value = fmtCode(item.code); $('pass').focus(); };
+    row.querySelector('[data-act="del"]').onclick = () => removeRecent(item.code);
+    el.appendChild(row);
+  });
+}
+renderRecent();
+
+// Parse #id=...&p=... from QR / quick-connect link and auto-connect immediately
+(function initFromHash() {
+  const hash = location.hash.replace(/^#/, '');
+  const params = new URLSearchParams(hash);
+  const id = params.get('id');
+  const p = params.get('p');
+  if (id) $('code').value = id;
+  if (p) $('pass').value = p;
+  if (id && p) {
+    history.replaceState(null, '', location.pathname);
+    setTimeout(connect, 50);
+  }
+})();
+
+function showToast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => t.style.display = 'none', 3200);
+}
+
+function sendJson(obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+
+function sendCombo(vks) { sendJson({ type: 'key_combo', vks }); }
+
+function sendClipboardPrompt() {
+  const text = prompt('Texto para enviar al portapapeles remoto:');
+  if (text !== null && text.length > 0) {
+    sendJson({ type: 'clipboard', text });
+    showToast('Texto enviado al portapapeles remoto');
+  }
+}
+
+function focusMobileKb() { $('kbProxy').focus(); }
+
+function toggleFs() {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(()=>{});
+  else document.exitFullscreen().catch(()=>{});
+}
+
+function disconnect() {
+  if (ws) { ws.close(); ws = null; }
+  $('viewer').style.display = 'none';
+  $('login').style.display = 'flex';
+}
+
+function connect() {
+  const code = $('code').value.replace(/[^0-9a-zA-Z]/g, '');
+  const pass = $('pass').value.trim();
+  if (code.length < 4) { $('errMsg').textContent = 'Ingresá un ID válido'; return; }
+  if (!pass) { $('errMsg').textContent = 'Ingresá la contraseña'; return; }
+  $('errMsg').textContent = 'Conectando...';
+  activeCode = code;
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    sendJson({ type: 'auth', code, password: pass });
+  };
+
+  ws.onmessage = async (ev) => {
+    if (typeof ev.data === 'string') {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'connected') {
+        rememberRecent(activeCode, msg.host_name || '');
+        $('errMsg').textContent = '';
+        $('login').style.display = 'none';
+        $('viewer').style.display = 'flex';
+        $('hostPill').textContent = '● ' + (msg.host_name || 'Remoto');
+        screenW = msg.width || 1920;
+        screenH = msg.height || 1080;
+        canvas.width = screenW;
+        canvas.height = screenH;
+        canvas.focus();
+      } else if (msg.type === 'error') {
+        $('errMsg').textContent = msg.message || 'Error de conexión';
+        disconnect();
+      } else if (msg.type === 'monitors') {
+        const wrap = $('monWrap');
+        wrap.innerHTML = '';
+        if (msg.monitors && msg.monitors.length > 1) {
+          msg.monitors.forEach((m, i) => {
+            const b = document.createElement('button');
+            b.className = 'btn';
+            b.textContent = 'M' + (i + 1);
+            b.onclick = () => sendJson({ type: 'select_monitor', index: i });
+            wrap.appendChild(b);
+          });
+          const all = document.createElement('button');
+          all.className = 'btn';
+          all.textContent = 'Todos';
+          all.onclick = () => sendJson({ type: 'select_monitor', index: null });
+          wrap.appendChild(all);
+        }
+      } else if (msg.type === 'clipboard') {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(msg.text).catch(()=>{});
+        }
+        showToast('Portapapeles recibido del equipo remoto');
+      }
+    } else {
+      // Binary tile frame: [1, w_hi, w_lo, h_hi, h_lo, x_hi, x_lo, y_hi, y_lo, ...jpeg]
+      const view = new DataView(ev.data);
+      if (view.byteLength < 9 || view.getUint8(0) !== 1) return;
+      const fw = view.getUint16(1);
+      const fh = view.getUint16(3);
+      const tx = view.getUint16(5);
+      const ty = view.getUint16(7);
+      if (canvas.width !== fw || canvas.height !== fh) {
+        canvas.width = fw; canvas.height = fh;
+        screenW = fw; screenH = fh;
+      }
+      const jpeg = new Blob([ev.data.slice(9)], { type: 'image/jpeg' });
+      const bmp = await createImageBitmap(jpeg);
+      ctx.drawImage(bmp, tx, ty);
+      bmp.close();
+    }
+  };
+
+  ws.onclose = () => {
+    if ($('viewer').style.display === 'flex') {
+      showToast('Sesión finalizada');
+      disconnect();
+    }
+  };
+}
+
+$('connectBtn').onclick = connect;
+$('pass').onkeydown = (e) => { if (e.key === 'Enter') connect(); };
+$('code').onkeydown = (e) => { if (e.key === 'Enter') $('pass').focus(); };
+
+function normCoords(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+  const y = Math.max(0, Math.min(1, (clientY - r.top) / r.height));
+  return { x, y };
+}
+
+canvas.addEventListener('pointermove', (e) => {
+  const { x, y } = normCoords(e.clientX, e.clientY);
+  sendJson({ type: 'mouse_move', x, y });
+});
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.focus();
+  const { x, y } = normCoords(e.clientX, e.clientY);
+  sendJson({ type: 'mouse_move', x, y });
+  const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
+  sendJson({ type: 'mouse_btn', button: btn, pressed: true });
+});
+canvas.addEventListener('pointerup', (e) => {
+  const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
+  sendJson({ type: 'mouse_btn', button: btn, pressed: false });
+});
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  sendJson({ type: 'mouse_wheel', dx: Math.round(-e.deltaX), dy: Math.round(-e.deltaY) });
+}, { passive: false });
+
+const KEY_TO_VK = {
+  Backspace: 0x08, Tab: 0x09, Enter: 0x0D, Shift: 0x10, Control: 0x11, Alt: 0x12,
+  Escape: 0x1B, ' ': 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+  Insert: 0x2D, Delete: 0x2E, Meta: 0x5B,
+};
+for (let i = 1; i <= 12; i++) KEY_TO_VK['F' + i] = 0x6F + i;
+
+function handleKey(e, pressed) {
+  if ($('viewer').style.display !== 'flex') return;
+  if (e.target === $('kbProxy') && !e.ctrlKey && !e.altKey) return;
+  const vk = KEY_TO_VK[e.key] || (e.key.length === 1 && (e.ctrlKey || e.altKey) ? e.key.toUpperCase().charCodeAt(0) : 0);
+  if (vk) {
+    e.preventDefault();
+    sendJson({ type: 'key', vk, pressed });
+  } else if (pressed && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    sendJson({ type: 'text', text: e.key });
+  }
+}
+window.addEventListener('keydown', e => handleKey(e, true));
+window.addEventListener('keyup', e => handleKey(e, false));
+
+$('kbProxy').addEventListener('input', (e) => {
+  const val = e.target.value;
+  if (val) {
+    sendJson({ type: 'text', text: val });
+    e.target.value = '';
+  }
+});
+</script>
+</body>
+</html>

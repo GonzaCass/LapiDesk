@@ -1,0 +1,102 @@
+name: Release & Code Signing (SignPath)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build lapidesk.exe (release)
+        run: cargo build --release -p lapidesk
+
+      - name: Upload unsigned artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapidesk-windows-unsigned
+          path: target/release/lapidesk.exe
+          retention-days: 7
+
+  build-relay-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run protocol & relay tests
+        run: cargo test -p lapidesk-protocol -p lapidesk-relay
+
+      - name: Build lapidesk-relay (release)
+        run: cargo build --release -p lapidesk-relay
+
+      - name: Upload Linux relay artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapidesk-relay-linux
+          path: target/release/lapidesk-relay
+          retention-days: 7
+
+  sign-and-release:
+    needs: [build-windows, build-relay-linux]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lapidesk-windows-unsigned
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lapidesk-relay-linux
+          path: dist
+
+      # Automatically submits lapidesk.exe to SignPath.io once SIGNPATH_API_TOKEN & SIGNPATH_ORG_ID
+      # are configured in GitHub Repository Secrets after SignPath OSS approval.
+      - name: Submit signing request to SignPath.io
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORG_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: lapidesk
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ needs.build-windows.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-signed
+
+      - name: Use signed executable if available
+        shell: pwsh
+        run: |
+          if (Test-Path "dist-signed\lapidesk.exe") {
+            Copy-Item "dist-signed\lapidesk.exe" "dist\lapidesk.exe" -Force
+            Write-Host "Using SignPath-signed lapidesk.exe"
+          } else {
+            Write-Host "SignPath secrets not configured yet; publishing unsigned build"
+          }
+          Get-FileHash dist\lapidesk.exe, dist\lapidesk-relay -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Out-File -Encoding ascii dist\SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/lapidesk.exe
+            dist/lapidesk-relay
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
