@@ -190,22 +190,6 @@ pub fn install_windows_service(cfg: Option<UnattendedConfig>) -> Result<String, 
         ],
     );
 
-    // Enable SoftwareSASGeneration for Ctrl+Alt+Del
-    let _ = silent_cmd(
-        "reg.exe",
-        &[
-            "add",
-            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
-            "/v",
-            "SoftwareSASGeneration",
-            "/t",
-            "REG_DWORD",
-            "/d",
-            "3",
-            "/f",
-        ],
-    );
-
     let _ = silent_cmd("sc.exe", &["start", SERVICE_NAME]);
     Ok("Servicio permanente instalado y activo (inicia con Windows + UAC)".to_string())
 }

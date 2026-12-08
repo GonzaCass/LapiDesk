@@ -9,6 +9,8 @@ fn main() {
         res.set("LegalCopyright", "Copyright (c) 2026 GonzaCass (MIT License)");
         res.set("OriginalFilename", "lapidesk.exe");
         res.set("InternalName", "lapidesk");
+        res.set("FileVersion", "0.1.0.0");
+        res.set("ProductVersion", "0.1.0.0");
         res.set_manifest(
             r#"
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
