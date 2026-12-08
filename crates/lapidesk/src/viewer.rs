@@ -1,6 +1,7 @@
 use crate::audio::{self, AudioPlayer};
 use crate::clipboard::{self, ClipboardContent};
 use crate::files::{spawn_send_file, FileReceiver, TransferList, MAX_AUTO_CLIPBOARD_FILE_SIZE};
+use crate::host::ChatEntry;
 use crate::keyhook::OsKeyHook;
 use lapidesk_protocol::crypto::{compute_auth_proof, read_relay_msg, write_relay_msg};
 use lapidesk_protocol::{
@@ -99,6 +100,8 @@ pub struct ViewerSession {
     pub fps: Arc<AtomicU32>,
     pub ping_ms: Arc<AtomicU32>,
     pub toast: Arc<Mutex<Option<(String, Instant)>>>,
+    pub chat_messages: Arc<Mutex<Vec<ChatEntry>>>,
+    pub chat_unread: Arc<AtomicU32>,
     pub transfers: TransferList,
     key_hook: OsKeyHook,
     alive: Arc<AtomicBool>,
@@ -129,6 +132,23 @@ impl ViewerSession {
         self.key_hook.set_enabled(enabled);
     }
 
+    pub fn send_chat(&self, text: String) {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let sender = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Yo".to_string());
+        self.send(SessionMessage::ChatMessage {
+            sender: sender.clone(),
+            text: trimmed.clone(),
+        });
+        self.chat_messages.lock().unwrap().push(ChatEntry {
+            from_self: true,
+            sender,
+            text: trimmed,
+        });
+    }
+
     pub fn disconnect(self) {
         let _ = self.out_tx.try_send(SessionMessage::Disconnect);
         self.alive.store(false, Ordering::SeqCst);
@@ -139,6 +159,7 @@ impl ViewerSession {
 #[allow(clippy::too_many_arguments)]
 pub fn connect_viewer(
     relay_addr: String,
+    local_viewer_id: String,
     remote_code: String,
     password: String,
     clipboard_sync_init: bool,
@@ -164,6 +185,8 @@ pub fn connect_viewer(
     let fps = Arc::new(AtomicU32::new(0));
     let ping_ms = Arc::new(AtomicU32::new(0));
     let toast = Arc::new(Mutex::new(None));
+    let chat_messages = Arc::new(Mutex::new(Vec::new()));
+    let chat_unread = Arc::new(AtomicU32::new(0));
     let alive = Arc::new(AtomicBool::new(true));
 
     // Start low-level Windows OS shortcut hook (active when LapiDesk is focused & toggle is ON)
@@ -182,6 +205,8 @@ pub fn connect_viewer(
     let fps_c = Arc::clone(&fps);
     let ping_c = Arc::clone(&ping_ms);
     let toast_c = Arc::clone(&toast);
+    let chat_m_c = Arc::clone(&chat_messages);
+    let chat_u_c = Arc::clone(&chat_unread);
     let tr_c = Arc::clone(&transfers);
     let alive_c = Arc::clone(&alive);
     let tx_c = out_tx.clone();
@@ -197,6 +222,7 @@ pub fn connect_viewer(
         while alive_c.load(Ordering::SeqCst) {
             let res = run_viewer_once(
                 &relay_addr,
+                &local_viewer_id,
                 &code_c,
                 &password,
                 quality,
@@ -214,6 +240,8 @@ pub fn connect_viewer(
                 &fps_c,
                 &ping_c,
                 &toast_c,
+                &chat_m_c,
+                &chat_u_c,
                 &tr_c,
                 &alive_c,
                 &player,
@@ -294,6 +322,8 @@ pub fn connect_viewer(
         fps,
         ping_ms,
         toast,
+        chat_messages,
+        chat_unread,
         transfers,
         key_hook,
         alive,
@@ -309,6 +339,7 @@ enum ViewerErr {
 #[allow(clippy::too_many_arguments)]
 async fn run_viewer_once(
     relay_addr: &str,
+    local_viewer_id: &str,
     remote_code: &str,
     password: &str,
     quality: u8,
@@ -326,6 +357,8 @@ async fn run_viewer_once(
     fps: &Arc<AtomicU32>,
     ping_ms: &Arc<AtomicU32>,
     toast: &Arc<Mutex<Option<(String, Instant)>>>,
+    chat_messages: &Arc<Mutex<Vec<ChatEntry>>>,
+    chat_unread: &Arc<AtomicU32>,
     transfers: &TransferList,
     alive: &Arc<AtomicBool>,
     player: &Option<AudioPlayer>,
@@ -380,9 +413,14 @@ async fn run_viewer_once(
     };
 
     let proof = compute_auth_proof(password, &nonce);
-    enc.send(&SessionMessage::AuthResponse { proof })
-        .await
-        .map_err(|e| ViewerErr::Transient(e.to_string()))?;
+    let viewer_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "LapiDesk".to_string());
+    enc.send(&SessionMessage::AuthResponse {
+        proof,
+        viewer_id: local_viewer_id.to_string(),
+        viewer_name,
+    })
+    .await
+    .map_err(|e| ViewerErr::Transient(e.to_string()))?;
 
     let auth_res: SessionMessage = enc
         .recv()
@@ -731,6 +769,17 @@ async fn run_viewer_once(
                             });
                         }
                     }
+                    ctx.request_repaint();
+                }
+                SessionMessage::ChatMessage { sender, text } => {
+                    chat_messages.lock().unwrap().push(ChatEntry {
+                        from_self: false,
+                        sender: sender.clone(),
+                        text: text.clone(),
+                    });
+                    chat_unread.fetch_add(1, Ordering::Relaxed);
+                    *toast.lock().unwrap() =
+                        Some((format!("{}: {}", sender, text), Instant::now()));
                     ctx.request_repaint();
                 }
                 SessionMessage::Disconnect => {

@@ -18,7 +18,12 @@ const WEB_HTML: &str = include_str!("web_ui.html");
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WebClientMsg {
-    Auth { code: String, password: String },
+    Auth {
+        code: String,
+        password: String,
+        #[serde(default)]
+        viewer_id: String,
+    },
     MouseMove { x: f32, y: f32 },
     MouseBtn { button: String, pressed: bool },
     MouseWheel { dx: i32, dy: i32 },
@@ -27,6 +32,7 @@ enum WebClientMsg {
     Text { text: String },
     SelectMonitor { index: Option<usize> },
     Clipboard { text: String },
+    Chat { text: String },
 }
 
 /// Handles an incoming HTTP or WebSocket connection multiplexed on the relay port.
@@ -78,8 +84,12 @@ async fn handle_websocket(
         Ok(Some(Ok(Message::Text(txt)))) => txt,
         _ => return,
     };
-    let (code, password) = match serde_json::from_str::<WebClientMsg>(&first) {
-        Ok(WebClientMsg::Auth { code, password }) => (normalize_code(&code), password),
+    let (code, password, viewer_id) = match serde_json::from_str::<WebClientMsg>(&first) {
+        Ok(WebClientMsg::Auth {
+            code,
+            password,
+            viewer_id,
+        }) => (normalize_code(&code), password, viewer_id),
         _ => {
             let _ = ws_tx
                 .send(Message::Text(
@@ -148,7 +158,20 @@ async fn handle_websocket(
     };
 
     let proof = compute_auth_proof(&password, &nonce);
-    if enc.send(&SessionMessage::AuthResponse { proof }).await.is_err() {
+    let vid = if viewer_id.trim().is_empty() {
+        format!("web-{}", peer.ip())
+    } else {
+        viewer_id
+    };
+    if enc
+        .send(&SessionMessage::AuthResponse {
+            proof,
+            viewer_id: vid,
+            viewer_name: "Navegador Web".to_string(),
+        })
+        .await
+        .is_err()
+    {
         return;
     }
 
@@ -233,6 +256,12 @@ async fn handle_websocket(
                         return;
                     }
                 }
+                SessionMessage::ChatMessage { sender, text } => {
+                    let txt = serde_json::json!({"type": "chat", "sender": sender, "text": text}).to_string();
+                    if ws_tx.send(Message::Text(txt)).await.is_err() {
+                        return;
+                    }
+                }
                 SessionMessage::Disconnect => break,
                 _ => {}
             }
@@ -277,6 +306,10 @@ async fn handle_websocket(
                             WebClientMsg::Clipboard { text } => {
                                 Some(SessionMessage::ClipboardText { text })
                             }
+                            WebClientMsg::Chat { text } => Some(SessionMessage::ChatMessage {
+                                sender: "Web".to_string(),
+                                text,
+                            }),
                             WebClientMsg::Auth { .. } => None,
                         };
                         if let Some(m) = to_send {

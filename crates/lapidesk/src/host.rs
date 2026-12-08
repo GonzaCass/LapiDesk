@@ -10,11 +10,31 @@ use lapidesk_protocol::{
     Role, SessionMessage, PROTOCOL_VERSION,
 };
 use rand::RngCore;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    AllowOnce,
+    AllowAndTrust,
+    Reject,
+}
+
+pub struct PendingApproval {
+    pub viewer_id: String,
+    pub viewer_name: String,
+    pub responder: oneshot::Sender<ApprovalDecision>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatEntry {
+    pub from_self: bool,
+    pub sender: String,
+    pub text: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostState {
@@ -30,6 +50,13 @@ pub struct HostShared {
     pub password: Mutex<String>,
     /// When true, rotates `password` automatically after a remote session disconnects.
     pub rotate_on_disconnect: AtomicBool,
+    /// When true, asks the user to accept unknown viewers on their first connection.
+    pub require_approval: AtomicBool,
+    pub trusted_viewers: Mutex<Vec<String>>,
+    pub pending_approval: Mutex<Option<PendingApproval>>,
+    pub chat_messages: Mutex<Vec<ChatEntry>>,
+    pub chat_unread: AtomicU32,
+    pub session_out_tx: Mutex<Option<mpsc::Sender<SessionMessage>>>,
     pub clipboard_sync: AtomicBool,
     pub host_mic_enabled: AtomicBool,
     pub last_event: Mutex<Option<String>>,
@@ -37,15 +64,46 @@ pub struct HostShared {
 }
 
 impl HostShared {
-    pub fn new(password: String, clipboard_sync: bool, transfers: TransferList) -> Self {
+    pub fn new(
+        password: String,
+        clipboard_sync: bool,
+        require_approval: bool,
+        trusted_viewers: Vec<String>,
+        transfers: TransferList,
+    ) -> Self {
         Self {
             state: Mutex::new(HostState::Stopped),
             password: Mutex::new(password),
             rotate_on_disconnect: AtomicBool::new(true),
+            require_approval: AtomicBool::new(require_approval),
+            trusted_viewers: Mutex::new(trusted_viewers),
+            pending_approval: Mutex::new(None),
+            chat_messages: Mutex::new(Vec::new()),
+            chat_unread: AtomicU32::new(0),
+            session_out_tx: Mutex::new(None),
             clipboard_sync: AtomicBool::new(clipboard_sync),
             host_mic_enabled: AtomicBool::new(false),
             last_event: Mutex::new(None),
             transfers,
+        }
+    }
+
+    pub fn send_chat(&self, text: String) {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let sender = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Este equipo".to_string());
+        if let Some(tx) = self.session_out_tx.lock().unwrap().as_ref() {
+            let _ = tx.try_send(SessionMessage::ChatMessage {
+                sender: sender.clone(),
+                text: trimmed.clone(),
+            });
+            self.chat_messages.lock().unwrap().push(ChatEntry {
+                from_self: true,
+                sender,
+                text: trimmed,
+            });
         }
     }
 
@@ -94,6 +152,8 @@ pub fn run_headless_daemon() {
             let shared = Arc::new(HostShared::new(
                 cfg.fixed_password.clone(),
                 true,
+                false, // Unattended permanent service: no manual confirmation required
+                Vec::new(),
                 Arc::clone(&transfers),
             ));
             // Permanent service keeps its fixed password across sessions
@@ -251,8 +311,12 @@ async fn handle_host_session(
     .map_err(|e| e.to_string())?;
 
     let auth_resp: SessionMessage = enc.recv().await.map_err(|e| e.to_string())?;
-    let proof = match auth_resp {
-        SessionMessage::AuthResponse { proof } => proof,
+    let (proof, viewer_id, viewer_name) = match auth_resp {
+        SessionMessage::AuthResponse {
+            proof,
+            viewer_id,
+            viewer_name,
+        } => (proof, viewer_id, viewer_name),
         _ => return Err("Mensaje de autenticación inválido".to_string()),
     };
 
@@ -268,6 +332,63 @@ async fn handle_host_session(
         return Err("Contraseña incorrecta".to_string());
     }
 
+    // First-time confirmation: skipped if permanent service (require_approval=false) OR viewer is already trusted
+    let already_trusted = !viewer_id.is_empty()
+        && shared
+            .trusted_viewers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v == &viewer_id);
+
+    if shared.require_approval.load(Ordering::Relaxed) && !already_trusted {
+        let (tx_dec, rx_dec) = oneshot::channel();
+        let display_name = if viewer_name.trim().is_empty() {
+            "Equipo remoto".to_string()
+        } else {
+            viewer_name.clone()
+        };
+        *shared.pending_approval.lock().unwrap() = Some(PendingApproval {
+            viewer_id: viewer_id.clone(),
+            viewer_name: display_name,
+            responder: tx_dec,
+        });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+
+        let decision = match tokio::time::timeout(Duration::from_secs(45), rx_dec).await {
+            Ok(Ok(d)) => d,
+            _ => ApprovalDecision::Reject,
+        };
+        *shared.pending_approval.lock().unwrap() = None;
+        ctx.request_repaint();
+
+        match decision {
+            ApprovalDecision::AllowOnce => {}
+            ApprovalDecision::AllowAndTrust => {
+                if !viewer_id.is_empty() {
+                    let mut list = shared.trusted_viewers.lock().unwrap();
+                    if !list.iter().any(|v| v == &viewer_id) {
+                        list.push(viewer_id.clone());
+                    }
+                    let mut cfg = crate::config::AppConfig::load();
+                    cfg.trust_viewer(&viewer_id);
+                }
+            }
+            ApprovalDecision::Reject => {
+                let _ = enc
+                    .send(&SessionMessage::AuthResult {
+                        accepted: false,
+                        reason: Some("Conexión rechazada por el usuario".to_string()),
+                    })
+                    .await;
+                shared.set_event("Solicitud de conexión rechazada", &ctx);
+                return Err("Conexión rechazada".to_string());
+            }
+        }
+    }
+
     enc.send(&SessionMessage::AuthResult {
         accepted: true,
         reason: None,
@@ -275,16 +396,24 @@ async fn handle_host_session(
     .await
     .map_err(|e| e.to_string())?;
 
+    let peer_label = if viewer_name.trim().is_empty() {
+        "Sesión activa (E2E)".to_string()
+    } else {
+        viewer_name.clone()
+    };
     shared.set_state(
         HostState::InSession {
-            peer_info: "Sesión activa (cifrado E2E)".to_string(),
+            peer_info: peer_label.clone(),
         },
         &ctx,
     );
-    shared.set_event("Un equipo remoto se conectó a tu PC", &ctx);
+    shared.set_event(format!("{} se conectó a tu PC", peer_label), &ctx);
 
     let (mut reader, mut writer) = enc.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<SessionMessage>(96);
+    *shared.session_out_tx.lock().unwrap() = Some(out_tx.clone());
+    shared.chat_messages.lock().unwrap().clear();
+    shared.chat_unread.store(0, Ordering::Relaxed);
 
     // Send monitor list & privilege capabilities immediately
     let initial_monitors = enumerate_monitors();
@@ -522,6 +651,15 @@ async fn handle_host_session(
                 SessionMessage::SendCtrlAltDel => {
                     elevate::send_ctrl_alt_del();
                 }
+                SessionMessage::ChatMessage { sender, text } => {
+                    shared.chat_messages.lock().unwrap().push(ChatEntry {
+                        from_self: false,
+                        sender: sender.clone(),
+                        text: text.clone(),
+                    });
+                    shared.chat_unread.fetch_add(1, Ordering::Relaxed);
+                    shared.set_event(format!("Chat ({}): {}", sender, text), &ctx);
+                }
                 SessionMessage::ClipboardText { text } => {
                     if shared.clipboard_sync.load(Ordering::Relaxed) {
                         let h = clipboard::content_hash(&ClipboardContent::Text(text.clone()));
@@ -612,6 +750,7 @@ async fn handle_host_session(
     }
 
     session_alive.store(false, Ordering::SeqCst);
+    *shared.session_out_tx.lock().unwrap() = None;
     drop(out_tx);
     writer_task.abort();
     let _ = capture_task.await;

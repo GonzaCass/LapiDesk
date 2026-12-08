@@ -1,11 +1,12 @@
 use crate::config::{AppConfig, UnattendedConfig};
 use crate::elevate;
 use crate::files::{TransferDirection, TransferList, TransferStatus};
-use crate::host::{start_host, HostHandle, HostShared, HostState};
+use crate::host::{start_host, ApprovalDecision, ChatEntry, HostHandle, HostShared, HostState};
 use crate::theme::{
     self, BtnVariant, ACCENT_CYAN, BG_CANVAS, BG_INSET, BG_SIDEBAR, BG_SURFACE, BORDER_SUBTLE,
     DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING,
 };
+use crate::tray::{AppTray, TrayAction};
 use crate::viewer::{connect_viewer, ViewerSession, ViewerStatus};
 use crate::APP_ICON_PNG;
 use egui::{
@@ -74,9 +75,12 @@ pub struct LapiDeskApp {
     is_fullscreen: bool,
     show_shortcuts_menu: bool,
 
-    // Shared transfers & toast
+    // Shared transfers, chat, tray & toast
     transfers: TransferList,
     show_transfers_drawer: bool,
+    show_chat_drawer: bool,
+    chat_input: String,
+    tray: Option<AppTray>,
     status_toast: Option<(String, std::time::Instant)>,
 
     // Optional self-screenshot path (--snap)
@@ -106,8 +110,11 @@ impl LapiDeskApp {
         let host_shared = Arc::new(HostShared::new(
             host_password.clone(),
             config.clipboard_sync,
+            config.require_approval,
+            config.trusted_viewers.clone(),
             Arc::clone(&transfers),
         ));
+        let tray = AppTray::try_new();
 
         Self {
             rt,
@@ -144,6 +151,9 @@ impl LapiDeskApp {
             show_shortcuts_menu: false,
             transfers,
             show_transfers_drawer: false,
+            show_chat_drawer: false,
+            chat_input: String::new(),
+            tray,
             status_toast: None,
             snap_path,
             snap_frames: 0,
@@ -277,6 +287,7 @@ impl LapiDeskApp {
         let _guard = self.rt.enter();
         let session = connect_viewer(
             self.config.relay_addr.trim().to_string(),
+            self.config.host_code.clone(),
             code,
             self.remote_pass_input.trim().to_string(),
             self.config.clipboard_sync,
@@ -316,6 +327,30 @@ impl eframe::App for LapiDeskApp {
             if !self.service_running {
                 self.start_host_service(ctx);
             }
+        }
+
+        // Handle System Tray menu / click events
+        if let Some(action) = self.tray.as_ref().and_then(|t| t.poll_action()) {
+            match action {
+                TrayAction::Open => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::CopyQuickLink => {
+                    let link = self.web_share_url();
+                    let _ = crate::clipboard::write_clipboard_text(&link);
+                    self.show_toast("Enlace Quick Connect copiado");
+                }
+                TrayAction::Quit => {
+                    self.on_exit();
+                    std::process::exit(0);
+                }
+            }
+        }
+        // Keep tray events responsive even when idle
+        if self.tray.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
 
         if self.viewer.is_some() {
@@ -484,6 +519,10 @@ impl LapiDeskApp {
                 });
             });
 
+        if self.show_chat_drawer && matches!(host_state, HostState::InSession { .. }) {
+            self.render_chat_drawer(ctx, false);
+        }
+
         // --- MAIN SINGLE-COLUMN HUB CONTENT ---
         egui::CentralPanel::default()
             .frame(
@@ -520,6 +559,82 @@ impl LapiDeskApp {
                         ui.add_space(10.0);
                         ctx.request_repaint();
                     }
+                }
+
+                // First-time connection approval card (only for unknown viewers; skipped for trusted/unattended)
+                let pending_info = self
+                    .host_shared
+                    .pending_approval
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|p| (p.viewer_name.clone(), p.viewer_id.clone()));
+
+                if let Some((v_name, _v_id)) = pending_info {
+                    let w = ui.available_width();
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(36, 36, 42))
+                        .rounding(Rounding::same(12.0))
+                        .stroke(Stroke::new(1.0_f32, WARNING))
+                        .inner_margin(Margin::same(14.0))
+                        .show(ui, |ui| {
+                            let iw = w - 28.0;
+                            ui.set_width(iw);
+                            ui.label(
+                                RichText::new(format!("{} quiere conectarse a tu PC", v_name))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Si elegís 'Confiar siempre', no volverá a pedir confirmación.",
+                                )
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(10.0);
+                            let mut decision: Option<ApprovalDecision> = None;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if theme::button(
+                                    ui,
+                                    None,
+                                    32.0,
+                                    "Confiar siempre",
+                                    BtnVariant::Primary,
+                                )
+                                .clicked()
+                                {
+                                    decision = Some(ApprovalDecision::AllowAndTrust);
+                                }
+                                if theme::button(
+                                    ui,
+                                    None,
+                                    32.0,
+                                    "Solo esta vez",
+                                    BtnVariant::Secondary,
+                                )
+                                .clicked()
+                                {
+                                    decision = Some(ApprovalDecision::AllowOnce);
+                                }
+                                if theme::button(ui, None, 32.0, "Rechazar", BtnVariant::Danger)
+                                    .clicked()
+                                {
+                                    decision = Some(ApprovalDecision::Reject);
+                                }
+                            });
+                            if let Some(d) = decision {
+                                if let Some(pending) =
+                                    self.host_shared.pending_approval.lock().unwrap().take()
+                                {
+                                    let _ = pending.responder.send(d);
+                                }
+                            }
+                        });
+                    ui.add_space(12.0);
                 }
 
                 egui::ScrollArea::vertical()
@@ -700,6 +815,21 @@ impl LapiDeskApp {
                         self.show_toast("ID y contraseña copiados");
                     }
                 });
+
+                if matches!(host_state, HostState::InSession { .. }) {
+                    ui.add_space(8.0);
+                    let unread = self.host_shared.chat_unread.load(Ordering::Relaxed);
+                    let chat_lbl = if unread > 0 {
+                        format!("Abrir chat ({})", unread)
+                    } else {
+                        "Abrir chat con el asistente".to_string()
+                    };
+                    if theme::button(ui, Some(iw), 34.0, &chat_lbl, BtnVariant::Secondary).clicked()
+                    {
+                        self.show_chat_drawer = !self.show_chat_drawer;
+                        self.host_shared.chat_unread.store(0, Ordering::Relaxed);
+                    }
+                }
 
                 if let HostState::Error(err) = host_state {
                     ui.add_space(8.0);
@@ -1101,6 +1231,21 @@ impl LapiDeskApp {
                         .host_mic_enabled
                         .store(host_mic, Ordering::Relaxed);
                 }
+
+                draw_hairline(ui, iw);
+
+                let mut req_app = self.config.require_approval;
+                if theme::toggle_row(
+                    ui,
+                    "Pedir confirmación la primera vez que entra un equipo nuevo",
+                    &mut req_app,
+                ) {
+                    self.config.require_approval = req_app;
+                    self.host_shared
+                        .require_approval
+                        .store(req_app, Ordering::Relaxed);
+                    self.config.save();
+                }
             });
 
         ui.add_space(12.0);
@@ -1416,6 +1561,37 @@ impl LapiDeskApp {
                             pick_files = true;
                         }
 
+                        let unread = self
+                            .viewer
+                            .as_ref()
+                            .map(|v| v.chat_unread.load(Ordering::Relaxed))
+                            .unwrap_or(0);
+                        let chat_btn = if unread > 0 {
+                            format!("Chat ({})", unread)
+                        } else {
+                            "Chat".to_string()
+                        };
+                        if theme::button(
+                            ui,
+                            None,
+                            30.0,
+                            &chat_btn,
+                            if self.show_chat_drawer || unread > 0 {
+                                BtnVariant::Primary
+                            } else {
+                                BtnVariant::Secondary
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.show_chat_drawer = !self.show_chat_drawer;
+                            if self.show_chat_drawer {
+                                if let Some(v) = &self.viewer {
+                                    v.chat_unread.store(0, Ordering::Relaxed);
+                                }
+                            }
+                        }
+
                         if theme::button(
                             ui,
                             None,
@@ -1624,6 +1800,9 @@ impl LapiDeskApp {
 
         if self.show_transfers_drawer {
             self.render_transfers_drawer(ctx);
+        }
+        if self.show_chat_drawer {
+            self.render_chat_drawer(ctx, true);
         }
 
         egui::CentralPanel::default()
@@ -2026,6 +2205,120 @@ impl LapiDeskApp {
         }
     }
 
+    fn render_chat_drawer(&mut self, ctx: &egui::Context, is_viewer: bool) {
+        egui::SidePanel::right("chat_panel")
+            .exact_width(280.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .inner_margin(Margin::same(14.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Chat de sesión")
+                            .size(14.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::button(ui, Some(28.0), 28.0, "✕", BtnVariant::Ghost).clicked() {
+                            self.show_chat_drawer = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+
+                let msgs: Vec<ChatEntry> = if is_viewer {
+                    self.viewer
+                        .as_ref()
+                        .map(|v| {
+                            v.chat_unread.store(0, Ordering::Relaxed);
+                            v.chat_messages.lock().unwrap().clone()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    self.host_shared.chat_unread.store(0, Ordering::Relaxed);
+                    self.host_shared.chat_messages.lock().unwrap().clone()
+                };
+
+                let input_h = 40.0;
+                let scroll_h = (ui.available_height() - input_h - 10.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .max_height(scroll_h)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        if msgs.is_empty() {
+                            ui.label(
+                                RichText::new("Escribí un mensaje para chatear con el otro equipo.")
+                                    .size(12.0)
+                                    .color(TEXT_MUTED),
+                            );
+                        } else {
+                            for m in msgs {
+                                let fill = if m.from_self {
+                                    Color32::from_rgb(44, 44, 52)
+                                } else {
+                                    BG_SURFACE
+                                };
+                                egui::Frame::none()
+                                    .fill(fill)
+                                    .rounding(Rounding::same(8.0))
+                                    .inner_margin(Margin::symmetric(10.0, 7.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(&m.sender)
+                                                .size(10.5)
+                                                .strong()
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.label(
+                                            RichText::new(&m.text)
+                                                .size(12.5)
+                                                .color(TEXT_PRIMARY),
+                                        );
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+
+                ui.add_space(8.0);
+                let w = ui.available_width();
+                let btn_w = 64.0;
+                let inp_w = (w - btn_w - 6.0).max(80.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let r = theme::text_input(
+                        ui,
+                        inp_w,
+                        34.0,
+                        &mut self.chat_input,
+                        "Mensaje...",
+                        false,
+                        false,
+                        12.5,
+                    );
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if theme::button(ui, Some(btn_w), 34.0, "Enviar", BtnVariant::Primary).clicked()
+                        || enter
+                    {
+                        let txt = std::mem::take(&mut self.chat_input);
+                        if !txt.trim().is_empty() {
+                            if is_viewer {
+                                if let Some(v) = &self.viewer {
+                                    v.send_chat(txt);
+                                }
+                            } else {
+                                self.host_shared.send_chat(txt);
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
     fn render_transfers_drawer(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("transfers_panel")
             .exact_width(290.0)
@@ -2063,7 +2356,83 @@ impl LapiDeskApp {
                             .color(TEXT_MUTED),
                     );
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    // First-time connection approval card (only for unknown viewers; skipped for trusted/unattended)
+                let pending_info = self
+                    .host_shared
+                    .pending_approval
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|p| (p.viewer_name.clone(), p.viewer_id.clone()));
+
+                if let Some((v_name, _v_id)) = pending_info {
+                    let w = ui.available_width();
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(36, 36, 42))
+                        .rounding(Rounding::same(12.0))
+                        .stroke(Stroke::new(1.0_f32, WARNING))
+                        .inner_margin(Margin::same(14.0))
+                        .show(ui, |ui| {
+                            let iw = w - 28.0;
+                            ui.set_width(iw);
+                            ui.label(
+                                RichText::new(format!("{} quiere conectarse a tu PC", v_name))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Si elegís 'Confiar siempre', no volverá a pedir confirmación.",
+                                )
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(10.0);
+                            let mut decision: Option<ApprovalDecision> = None;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if theme::button(
+                                    ui,
+                                    None,
+                                    32.0,
+                                    "Confiar siempre",
+                                    BtnVariant::Primary,
+                                )
+                                .clicked()
+                                {
+                                    decision = Some(ApprovalDecision::AllowAndTrust);
+                                }
+                                if theme::button(
+                                    ui,
+                                    None,
+                                    32.0,
+                                    "Solo esta vez",
+                                    BtnVariant::Secondary,
+                                )
+                                .clicked()
+                                {
+                                    decision = Some(ApprovalDecision::AllowOnce);
+                                }
+                                if theme::button(ui, None, 32.0, "Rechazar", BtnVariant::Danger)
+                                    .clicked()
+                                {
+                                    decision = Some(ApprovalDecision::Reject);
+                                }
+                            });
+                            if let Some(d) = decision {
+                                if let Some(pending) =
+                                    self.host_shared.pending_approval.lock().unwrap().take()
+                                {
+                                    let _ = pending.responder.send(d);
+                                }
+                            }
+                        });
+                    ui.add_space(12.0);
+                }
+
+                egui::ScrollArea::vertical().show(ui, |ui| {
                         for item in items {
                             egui::Frame::none()
                                 .fill(BG_SURFACE)

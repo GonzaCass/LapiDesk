@@ -99,6 +99,8 @@ pub enum SessionMessage {
     },
     AuthResponse {
         proof: [u8; 32],
+        viewer_id: String,
+        viewer_name: String,
     },
     AuthResult {
         accepted: bool,
@@ -207,6 +209,12 @@ pub enum SessionMessage {
     FileTransferCancel {
         transfer_id: u64,
         reason: String,
+    },
+
+    // --- Session Chat ---
+    ChatMessage {
+        sender: String,
+        text: String,
     },
 
     // --- Keepalive & Control ---

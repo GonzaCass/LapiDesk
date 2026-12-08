@@ -10,6 +10,7 @@ mod host;
 mod input;
 mod keyhook;
 mod theme;
+mod tray;
 mod ui;
 mod viewer;
 

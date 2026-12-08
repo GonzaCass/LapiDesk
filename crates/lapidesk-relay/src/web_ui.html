@@ -130,6 +130,7 @@
     <button class="btn" onclick="sendCombo([0x10,0x09])">Shift+Tab</button>
     <button class="btn" onclick="sendCombo([0x5B])">Win</button>
     <button class="btn" onclick="sendClipboardPrompt()">Pegar texto</button>
+    <button class="btn" onclick="sendChatPrompt()">Chat</button>
     <button class="btn" onclick="focusMobileKb()">Teclado</button>
     <div class="spacer"></div>
     <button class="btn" onclick="toggleFs()">Pantalla completa</button>
@@ -249,6 +250,23 @@ function sendClipboardPrompt() {
   }
 }
 
+function sendChatPrompt() {
+  const text = prompt('Enviar mensaje de chat al equipo remoto:');
+  if (text !== null && text.trim().length > 0) {
+    sendJson({ type: 'chat', text: text.trim() });
+    showToast('Mensaje enviado');
+  }
+}
+
+function getWebViewerId() {
+  let id = localStorage.getItem('lapidesk_web_id');
+  if (!id) {
+    id = 'web-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    localStorage.setItem('lapidesk_web_id', id);
+  }
+  return id;
+}
+
 function focusMobileKb() { $('kbProxy').focus(); }
 
 function toggleFs() {
@@ -275,7 +293,7 @@ function connect() {
   ws.binaryType = 'arraybuffer';
 
   ws.onopen = () => {
-    sendJson({ type: 'auth', code, password: pass });
+    sendJson({ type: 'auth', code, password: pass, viewer_id: getWebViewerId() });
   };
 
   ws.onmessage = async (ev) => {
@@ -317,6 +335,8 @@ function connect() {
           navigator.clipboard.writeText(msg.text).catch(()=>{});
         }
         showToast('Portapapeles recibido del equipo remoto');
+      } else if (msg.type === 'chat') {
+        showToast((msg.sender || 'Remoto') + ': ' + msg.text);
       }
     } else {
       // Binary tile frame: [1, w_hi, w_lo, h_hi, h_lo, x_hi, x_lo, y_hi, y_lo, ...jpeg]

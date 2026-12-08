@@ -49,6 +49,10 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub auto_quality: bool,
     pub clipboard_sync: bool,
+    #[serde(default = "default_true")]
+    pub require_approval: bool,
+    #[serde(default)]
+    pub trusted_viewers: Vec<String>,
     pub recent_peers: Vec<RecentPeer>,
 }
 
@@ -65,6 +69,8 @@ impl Default for AppConfig {
             max_fps: 24,
             auto_quality: true,
             clipboard_sync: true,
+            require_approval: true,
+            trusted_viewers: Vec::new(),
             recent_peers: Vec::new(),
         }
     }
@@ -161,5 +167,17 @@ impl AppConfig {
     pub fn remove_peer(&mut self, code: &str) {
         self.recent_peers.retain(|p| p.code != code);
         self.save();
+    }
+
+    pub fn is_viewer_trusted(&self, viewer_id: &str) -> bool {
+        !viewer_id.is_empty() && self.trusted_viewers.iter().any(|v| v == viewer_id)
+    }
+
+    pub fn trust_viewer(&mut self, viewer_id: &str) {
+        let id = viewer_id.trim();
+        if !id.is_empty() && !self.trusted_viewers.iter().any(|v| v == id) {
+            self.trusted_viewers.push(id.to_string());
+            self.save();
+        }
     }
 }
