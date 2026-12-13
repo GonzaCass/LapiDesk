@@ -234,7 +234,7 @@ async fn handle_host_control(
     let (tx, mut rx) = mpsc::channel::<String>(16);
     {
         let mut st = state.lock().await;
-        st.hosts.insert(code.clone(), tx);
+        st.hosts.insert(code.clone(), tx.clone());
     }
 
     if write_relay_msg(&mut stream, &RelayResponse::HostRegistered { code: code.clone() })
@@ -242,7 +242,9 @@ async fn handle_host_control(
         .is_err()
     {
         let mut st = state.lock().await;
-        st.hosts.remove(&code);
+        if st.hosts.get(&code).map(|cur| cur.same_channel(&tx)).unwrap_or(false) {
+            st.hosts.remove(&code);
+        }
         return;
     }
 
@@ -298,7 +300,9 @@ async fn handle_host_control(
 
     {
         let mut st = state.lock().await;
-        st.hosts.remove(&code);
+        if st.hosts.get(&code).map(|cur| cur.same_channel(&tx)).unwrap_or(false) {
+            st.hosts.remove(&code);
+        }
     }
     info!("[{}] Host {} desconectado", peer, code);
 }
