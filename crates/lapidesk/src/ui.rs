@@ -1544,7 +1544,7 @@ impl LapiDeskApp {
                 let mut req_app = self.config.require_approval;
                 if theme::toggle_row(
                     ui,
-                    "Pedir confirmación la primera vez que entra un equipo nuevo",
+                    "Confirmar conexiones entrantes a esta PC (solo 1.ª vez)",
                     &mut req_app,
                 ) {
                     self.config.require_approval = req_app;
@@ -1552,6 +1552,39 @@ impl LapiDeskApp {
                         .require_approval
                         .store(req_app, Ordering::Relaxed);
                     self.config.save();
+                }
+                ui.label(
+                    RichText::new(
+                        "Cuando alguien desconocido intenta controlar esta PC, te pide aprobarlo la primera vez. Los equipos en los que confies entran directo.",
+                    )
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+                );
+                if !self.config.trusted_viewers.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Equipos de confianza guardados: {}",
+                                self.config.trusted_viewers.len()
+                            ))
+                            .size(11.0)
+                            .color(TEXT_SECONDARY),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if theme::button(ui, None, 22.0, "Revocar todos", BtnVariant::Ghost)
+                                    .clicked()
+                                {
+                                    self.config.trusted_viewers.clear();
+                                    self.config.save();
+                                    self.host_shared.trusted_viewers.lock().unwrap().clear();
+                                    self.show_toast("Equipos de confianza eliminados");
+                                }
+                            },
+                        );
+                    });
                 }
             });
 
