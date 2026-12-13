@@ -12,6 +12,10 @@
   <strong>English</strong> · <a href="README.es.md">Español</a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshot-hub.png" alt="LapiDesk Hub" width="440" />
+</p>
+
 ---
 
 ## Features

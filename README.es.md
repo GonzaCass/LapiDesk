@@ -12,6 +12,10 @@
   <a href="README.md">English</a> · <strong>Español</strong>
 </p>
 
+<p align="center">
+  <img src="docs/screenshot-hub.png" alt="Interfaz de LapiDesk" width="440" />
+</p>
+
 ---
 
 ## Características
