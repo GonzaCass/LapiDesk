@@ -4,6 +4,7 @@ use crate::clipboard::{self, ClipboardContent};
 use crate::elevate;
 use crate::files::{spawn_send_file, FileReceiver, TransferList, MAX_AUTO_CLIPBOARD_FILE_SIZE};
 use crate::input;
+use crate::notify::UiNotifier;
 use lapidesk_protocol::crypto::{read_relay_msg, verify_auth_proof, write_relay_msg};
 use lapidesk_protocol::{
     connect_relay, generate_password, EncryptedStream, FileTarget, RelayRequest, RelayResponse,
@@ -120,14 +121,14 @@ impl HostShared {
         }
     }
 
-    pub fn set_state(&self, st: HostState, ctx: &egui::Context) {
+    pub fn set_state(&self, st: HostState, ctx: &UiNotifier) {
         *self.state.lock().unwrap() = st;
-        ctx.request_repaint();
+        ctx.notify();
     }
 
-    pub fn set_event(&self, msg: impl Into<String>, ctx: &egui::Context) {
+    pub fn set_event(&self, msg: impl Into<String>, ctx: &UiNotifier) {
         *self.last_event.lock().unwrap() = Some(msg.into());
-        ctx.request_repaint();
+        ctx.notify();
     }
 }
 
@@ -153,7 +154,7 @@ pub fn run_headless_daemon() {
         .expect("No se pudo iniciar el runtime async para el servicio");
 
     rt.block_on(async move {
-        let dummy_ctx = egui::Context::default();
+        let dummy_ctx = UiNotifier::noop();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let transfers: TransferList = Arc::new(Mutex::new(Vec::new()));
 
@@ -189,7 +190,7 @@ pub fn start_host(
     relay_addr: String,
     host_code: String,
     shared: Arc<HostShared>,
-    ctx: egui::Context,
+    ctx: UiNotifier,
 ) -> HostHandle {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
@@ -220,7 +221,7 @@ async fn run_host_control(
     host_code: &str,
     shared: &Arc<HostShared>,
     stop_flag: &Arc<AtomicBool>,
-    ctx: &egui::Context,
+    ctx: &UiNotifier,
 ) -> Result<(), String> {
     let mut stream = connect_relay(relay_addr).await?;
 
@@ -290,7 +291,7 @@ async fn run_host_control(
                     }
                     Ok(RelayResponse::OnlineStatus { online_codes }) => {
                         *shared.online_peers.lock().unwrap() = online_codes.into_iter().collect();
-                        ctx.request_repaint();
+                        ctx.notify();
                     }
                     Ok(RelayResponse::Pong) => {}
                     Ok(RelayResponse::Error(e)) => return Err(e),
@@ -306,7 +307,7 @@ async fn handle_host_session(
     relay_addr: String,
     token: String,
     shared: Arc<HostShared>,
-    ctx: egui::Context,
+    ctx: UiNotifier,
 ) -> Result<(), String> {
     let mut data_stream = connect_relay(&relay_addr).await?;
 
@@ -390,16 +391,15 @@ async fn handle_host_session(
             viewer_name: display_name,
             responder: tx_dec,
         });
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        ctx.request_repaint();
+        ctx.bring_to_front();
+        ctx.notify();
 
         let decision = match tokio::time::timeout(Duration::from_secs(45), rx_dec).await {
             Ok(Ok(d)) => d,
             _ => ApprovalDecision::Reject,
         };
         *shared.pending_approval.lock().unwrap() = None;
-        ctx.request_repaint();
+        ctx.notify();
 
         match decision {
             ApprovalDecision::AllowOnce => {}
@@ -750,13 +750,13 @@ async fn handle_host_session(
                     target,
                 } => {
                     file_rx.on_start(transfer_id, name, size, target);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::FileTransferChunk {
                     transfer_id, data, ..
                 } => {
                     file_rx.on_chunk(transfer_id, &data);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::FileTransferEnd {
                     transfer_id,
@@ -789,14 +789,14 @@ async fn handle_host_session(
                             }
                         }
                     }
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::FileTransferCancel {
                     transfer_id,
                     reason,
                 } => {
                     file_rx.on_cancel(transfer_id, reason);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::Ping { timestamp_ms } => {
                     let _ = out_tx.try_send(SessionMessage::Pong { timestamp_ms });

@@ -3,16 +3,17 @@ use crate::clipboard::{self, ClipboardContent};
 use crate::files::{spawn_send_file, FileReceiver, TransferList, MAX_AUTO_CLIPBOARD_FILE_SIZE};
 use crate::host::ChatEntry;
 use crate::keyhook::OsKeyHook;
+use crate::notify::UiNotifier;
 use lapidesk_protocol::crypto::{compute_auth_proof, read_relay_msg, write_relay_msg};
 use lapidesk_protocol::{
     connect_relay, EncryptedStream, FileTarget, MonitorInfo, RelayRequest, RelayResponse, Role,
-    SessionMessage, VideoTile, PROTOCOL_VERSION,
+    SessionMessage, PROTOCOL_VERSION,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewerStatus {
@@ -24,70 +25,14 @@ pub enum ViewerStatus {
     Disconnected,
 }
 
-/// Shared RGBA framebuffer updated by the background decoder and uploaded to egui GPU texture.
-pub struct RemoteFrameBuffer {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-    pub version: u64,
-}
-
-impl RemoteFrameBuffer {
-    pub fn new() -> Self {
-        Self {
-            width: 0,
-            height: 0,
-            rgba: Vec::new(),
-            version: 0,
-        }
-    }
-
-    pub fn apply_tiles(&mut self, width: u32, height: u32, tiles: &[VideoTile]) {
-        let w = width as usize;
-        let h = height as usize;
-        if w == 0 || h == 0 {
-            return;
-        }
-        if self.width != w || self.height != h {
-            self.width = w;
-            self.height = h;
-            self.rgba.resize(w * h * 4, 255);
-        }
-
-        for tile in tiles {
-            if let Ok(img) =
-                image::load_from_memory_with_format(&tile.jpeg_data, image::ImageFormat::Jpeg)
-            {
-                let rgb = img.to_rgb8();
-                let (tw, th) = rgb.dimensions();
-                let tx = tile.x as usize;
-                let ty = tile.y as usize;
-                let src = rgb.as_raw();
-                let copy_w = (tw as usize).min(w.saturating_sub(tx));
-                let copy_h = (th as usize).min(h.saturating_sub(ty));
-
-                for row in 0..copy_h {
-                    let dst_row_start = ((ty + row) * w + tx) * 4;
-                    let src_row_start = row * (tw as usize) * 3;
-                    for col in 0..copy_w {
-                        let s = src_row_start + col * 3;
-                        let d = dst_row_start + col * 4;
-                        self.rgba[d] = src[s];
-                        self.rgba[d + 1] = src[s + 1];
-                        self.rgba[d + 2] = src[s + 2];
-                        self.rgba[d + 3] = 255;
-                    }
-                }
-            }
-        }
-        self.version = self.version.wrapping_add(1);
-    }
-}
-
+/// Broadcasts raw binary JPEG tile packets `[1u8, w:u16be, h:u16be, x:u16be, y:u16be, jpeg...]`
+/// directly to the local WebView2 `<canvas>` WebSocket without CPU RGBA decoding.
 pub struct ViewerSession {
+    pub tab_id: u64,
     pub remote_code: String,
     pub status: Arc<Mutex<ViewerStatus>>,
-    pub framebuffer: Arc<Mutex<RemoteFrameBuffer>>,
+    pub tile_tx: broadcast::Sender<Vec<u8>>,
+    pub screen_size: Arc<Mutex<(u32, u32)>>,
     pub monitors: Arc<Mutex<Vec<MonitorInfo>>>,
     pub active_monitor: Arc<Mutex<Option<usize>>>,
     pub host_privileges: Arc<Mutex<(bool, bool)>>,
@@ -165,6 +110,7 @@ impl ViewerSession {
 
 #[allow(clippy::too_many_arguments)]
 pub fn connect_viewer(
+    tab_id: u64,
     relay_addr: String,
     local_viewer_id: String,
     remote_code: String,
@@ -174,10 +120,11 @@ pub fn connect_viewer(
     quality: u8,
     max_fps: u8,
     transfers: TransferList,
-    ctx: egui::Context,
+    ctx: UiNotifier,
 ) -> ViewerSession {
     let status = Arc::new(Mutex::new(ViewerStatus::Connecting));
-    let framebuffer = Arc::new(Mutex::new(RemoteFrameBuffer::new()));
+    let (tile_tx, _) = broadcast::channel::<Vec<u8>>(512);
+    let screen_size = Arc::new(Mutex::new((1920u32, 1080u32)));
     let monitors = Arc::new(Mutex::new(Vec::new()));
     let active_monitor = Arc::new(Mutex::new(Some(0)));
     let host_privileges = Arc::new(Mutex::new((false, false)));
@@ -202,7 +149,8 @@ pub fn connect_viewer(
 
     let code_c = remote_code.clone();
     let st_c = Arc::clone(&status);
-    let fb_c = Arc::clone(&framebuffer);
+    let tile_c = tile_tx.clone();
+    let sz_c = Arc::clone(&screen_size);
     let mon_c = Arc::clone(&monitors);
     let act_c = Arc::clone(&active_monitor);
     let priv_c = Arc::clone(&host_privileges);
@@ -230,6 +178,7 @@ pub fn connect_viewer(
 
         while alive_c.load(Ordering::SeqCst) {
             let res = run_viewer_once(
+                tab_id,
                 &relay_addr,
                 &local_viewer_id,
                 &code_c,
@@ -237,7 +186,8 @@ pub fn connect_viewer(
                 quality,
                 max_fps,
                 &st_c,
-                &fb_c,
+                &tile_c,
+                &sz_c,
                 &mon_c,
                 &act_c,
                 &priv_c,
@@ -268,23 +218,22 @@ pub fn connect_viewer(
                     if was_connected {
                         ever_connected = true;
                     }
-                    // Clean disconnect requested by remote -> try reconnecting in case remote restarted/elevated
                     attempt += 1;
                     *st_c.lock().unwrap() = ViewerStatus::Reconnecting {
                         attempt,
                         reason: "Conexión interrumpida".to_string(),
                     };
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 Err(ViewerErr::FatalAuth(msg)) => {
                     *st_c.lock().unwrap() = ViewerStatus::Error(msg);
-                    ctx.request_repaint();
+                    ctx.notify();
                     break;
                 }
                 Err(ViewerErr::Transient(msg)) => {
                     if !ever_connected && attempt >= 2 {
                         *st_c.lock().unwrap() = ViewerStatus::Error(msg);
-                        ctx.request_repaint();
+                        ctx.notify();
                         break;
                     }
                     attempt += 1;
@@ -292,7 +241,7 @@ pub fn connect_viewer(
                         attempt,
                         reason: msg,
                     };
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
             }
 
@@ -312,13 +261,15 @@ pub fn connect_viewer(
         if !matches!(*st_c.lock().unwrap(), ViewerStatus::Error(_)) {
             *st_c.lock().unwrap() = ViewerStatus::Disconnected;
         }
-        ctx.request_repaint();
+        ctx.notify();
     });
 
     ViewerSession {
+        tab_id,
         remote_code,
         status,
-        framebuffer,
+        tile_tx,
+        screen_size,
         monitors,
         active_monitor,
         host_privileges,
@@ -349,6 +300,7 @@ enum ViewerErr {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_viewer_once(
+    tab_id: u64,
     relay_addr: &str,
     local_viewer_id: &str,
     remote_code: &str,
@@ -356,7 +308,8 @@ async fn run_viewer_once(
     quality: u8,
     max_fps: u8,
     status: &Arc<Mutex<ViewerStatus>>,
-    framebuffer: &Arc<Mutex<RemoteFrameBuffer>>,
+    tile_tx: &broadcast::Sender<Vec<u8>>,
+    screen_size: &Arc<Mutex<(u32, u32)>>,
     monitors: &Arc<Mutex<Vec<MonitorInfo>>>,
     active_monitor: &Arc<Mutex<Option<usize>>>,
     host_privileges: &Arc<Mutex<(bool, bool)>>,
@@ -374,7 +327,7 @@ async fn run_viewer_once(
     transfers: &TransferList,
     alive: &Arc<AtomicBool>,
     player: &Option<AudioPlayer>,
-    ctx: &egui::Context,
+    ctx: &UiNotifier,
 ) -> Result<bool, ViewerErr> {
     let mut stream = connect_relay(relay_addr)
         .await
@@ -448,7 +401,7 @@ async fn run_viewer_once(
                 *status.lock().unwrap() = ViewerStatus::WaitingApproval {
                     host_name: pending_host,
                 };
-                ctx.request_repaint();
+                ctx.notify();
             }
             SessionMessage::AuthResult { accepted: true, .. } => break,
             SessionMessage::AuthResult {
@@ -470,7 +423,7 @@ async fn run_viewer_once(
     *status.lock().unwrap() = ViewerStatus::Connected {
         host_name: host_name.clone(),
     };
-    ctx.request_repaint();
+    ctx.notify();
 
     let (mut reader, mut writer) = enc.into_split();
 
@@ -549,7 +502,7 @@ async fn run_viewer_once(
                             "Portapapeles enviado al equipo remoto".to_string(),
                             Instant::now(),
                         ));
-                        ctx_cb.request_repaint();
+                        ctx_cb.notify();
                     }
                     ClipboardContent::Image {
                         width,
@@ -566,7 +519,7 @@ async fn run_viewer_once(
                                 "Imagen enviada al portapapeles remoto".to_string(),
                                 Instant::now(),
                             ));
-                            ctx_cb.request_repaint();
+                            ctx_cb.notify();
                         }
                     }
                     ClipboardContent::Files(paths) => {
@@ -583,7 +536,7 @@ async fn run_viewer_once(
                                         "Enviando archivo copiado al equipo remoto...".to_string(),
                                         Instant::now(),
                                     ));
-                                    ctx_cb.request_repaint();
+                                    ctx_cb.notify();
                                 }
                             }
                         }
@@ -630,9 +583,18 @@ async fn run_viewer_once(
                     tiles,
                     ..
                 } => {
-                    {
-                        let mut fb = framebuffer.lock().unwrap();
-                        fb.apply_tiles(width, height, &tiles);
+                    *screen_size.lock().unwrap() = (width, height);
+                    for t in tiles {
+                        // Binary packet: [1u8, tab_id:u32be, w:u16be, h:u16be, x:u16be, y:u16be, jpeg...]
+                        let mut pkt = Vec::with_capacity(13 + t.jpeg_data.len());
+                        pkt.push(1u8);
+                        pkt.extend_from_slice(&(tab_id as u32).to_be_bytes());
+                        pkt.extend_from_slice(&(width as u16).to_be_bytes());
+                        pkt.extend_from_slice(&(height as u16).to_be_bytes());
+                        pkt.extend_from_slice(&t.x.to_be_bytes());
+                        pkt.extend_from_slice(&t.y.to_be_bytes());
+                        pkt.extend_from_slice(&t.jpeg_data);
+                        let _ = tile_tx.send(pkt);
                     }
                     frames_in_window += 1;
                     let elapsed = window_start.elapsed();
@@ -640,8 +602,8 @@ async fn run_viewer_once(
                         fps.store(frames_in_window, Ordering::Relaxed);
                         frames_in_window = 0;
                         window_start = Instant::now();
+                        ctx.notify();
                     }
-                    ctx.request_repaint();
                 }
                 SessionMessage::MonitorList {
                     monitors: list,
@@ -649,18 +611,18 @@ async fn run_viewer_once(
                 } => {
                     *monitors.lock().unwrap() = list;
                     *active_monitor.lock().unwrap() = active_index;
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::HostPrivileges {
                     is_elevated,
                     is_service,
                 } => {
                     *host_privileges.lock().unwrap() = (is_elevated, is_service);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::SecureDesktop { active } => {
                     secure_desktop.store(active, Ordering::Relaxed);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::AudioFrame {
                     is_system,
@@ -696,7 +658,7 @@ async fn run_viewer_once(
                             "Texto copiado desde el equipo remoto".to_string(),
                             Instant::now(),
                         ));
-                        ctx.request_repaint();
+                        ctx.notify();
                     }
                 }
                 SessionMessage::ClipboardImage {
@@ -716,7 +678,7 @@ async fn run_viewer_once(
                             "Imagen copiada desde el equipo remoto".to_string(),
                             Instant::now(),
                         ));
-                        ctx.request_repaint();
+                        ctx.notify();
                     }
                 }
                 SessionMessage::FileTransferStart {
@@ -726,13 +688,13 @@ async fn run_viewer_once(
                     target,
                 } => {
                     file_rx.on_start(transfer_id, name, size, target);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::FileTransferChunk {
                     transfer_id, data, ..
                 } => {
                     file_rx.on_chunk(transfer_id, &data);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::FileTransferEnd {
                     transfer_id,
@@ -765,14 +727,14 @@ async fn run_viewer_once(
                             }
                         }
                     }
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::FileTransferCancel {
                     transfer_id,
                     reason,
                 } => {
                     file_rx.on_cancel(transfer_id, reason);
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::Pong { timestamp_ms } => {
                     let now_ms = SystemTime::now()
@@ -797,7 +759,7 @@ async fn run_viewer_once(
                             });
                         }
                     }
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::ChatMessage { sender, text } => {
                     chat_messages.lock().unwrap().push(ChatEntry {
@@ -808,7 +770,7 @@ async fn run_viewer_once(
                     chat_unread.fetch_add(1, Ordering::Relaxed);
                     *toast.lock().unwrap() =
                         Some((format!("{}: {}", sender, text), Instant::now()));
-                    ctx.request_repaint();
+                    ctx.notify();
                 }
                 SessionMessage::Disconnect => {
                     session_ok.store(false, Ordering::SeqCst);

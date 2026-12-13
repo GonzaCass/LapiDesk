@@ -1,3 +1,4 @@
+use crate::notify::UiNotifier;
 use serde::Deserialize;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -75,9 +76,9 @@ pub fn cleanup_old_binary() {
 }
 
 /// Checks GitHub Releases asynchronously in a background thread.
-pub fn check_for_updates(state: Arc<Mutex<UpdateState>>, ctx: egui::Context) {
+pub fn check_for_updates(state: Arc<Mutex<UpdateState>>, ui: UiNotifier) {
     *state.lock().unwrap() = UpdateState::Checking;
-    ctx.request_repaint();
+    ui.notify();
 
     std::thread::spawn(move || {
         let url = format!(
@@ -116,7 +117,7 @@ pub fn check_for_updates(state: Arc<Mutex<UpdateState>>, ctx: egui::Context) {
         };
 
         *state.lock().unwrap() = next_state;
-        ctx.request_repaint();
+        ui.notify();
     });
 }
 
@@ -124,7 +125,7 @@ pub fn check_for_updates(state: Arc<Mutex<UpdateState>>, ctx: egui::Context) {
 pub fn download_and_install(
     info: ReleaseInfo,
     state: Arc<Mutex<UpdateState>>,
-    ctx: egui::Context,
+    ui: UiNotifier,
 ) {
     let Some(download_url) = info.download_url.clone() else {
         open_url(&info.html_url);
@@ -132,7 +133,7 @@ pub fn download_and_install(
     };
 
     *state.lock().unwrap() = UpdateState::Downloading(format!("Descargando {}...", info.version));
-    ctx.request_repaint();
+    ui.notify();
 
     std::thread::spawn(move || {
         let result = (|| -> Result<(), String> {
@@ -179,7 +180,7 @@ pub fn download_and_install(
 
         if let Err(err) = result {
             *state.lock().unwrap() = UpdateState::Error(err);
-            ctx.request_repaint();
+            ui.notify();
         }
     });
 }

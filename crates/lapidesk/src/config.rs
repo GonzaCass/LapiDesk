@@ -92,6 +92,20 @@ impl AppConfig {
         }
     }
 
+    pub fn thumbs_dir() -> PathBuf {
+        let dir = Self::config_path()
+            .parent()
+            .map(|p| p.join("thumbs"))
+            .unwrap_or_else(|| PathBuf::from("thumbs"));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn peer_thumb_path(code: &str) -> PathBuf {
+        let clean: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        Self::thumbs_dir().join(format!("{}.jpg", clean))
+    }
+
     pub fn downloads_dir() -> PathBuf {
         let base = UserDirs::new()
             .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
