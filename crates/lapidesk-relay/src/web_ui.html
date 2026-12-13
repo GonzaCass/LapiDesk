@@ -299,7 +299,12 @@ function connect() {
   ws.onmessage = async (ev) => {
     if (typeof ev.data === 'string') {
       const msg = JSON.parse(ev.data);
-      if (msg.type === 'connected') {
+      if (msg.type === 'waiting_approval') {
+        $('errMsg').textContent = `⏳ Esperando aprobación en ${msg.host_name || 'el equipo remoto'}... Avisale que acepte en su pantalla.`;
+      } else if (msg.type === 'secure_desktop') {
+        if (msg.active) showToast('🛡 Permisos UAC solicitados en el equipo remoto — esperando confirmación local');
+        else showToast('Pantalla remota restaurada');
+      } else if (msg.type === 'connected') {
         rememberRecent(activeCode, msg.host_name || '');
         $('errMsg').textContent = '';
         $('login').style.display = 'none';

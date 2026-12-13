@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, UnattendedConfig};
+use crate::config::{AppConfig, UnattendedConfig, DEFAULT_RELAY_ADDR};
 use crate::elevate;
 use crate::files::{TransferDirection, TransferList, TransferStatus};
 use crate::host::{start_host, ApprovalDecision, ChatEntry, HostHandle, HostShared, HostState};
@@ -7,6 +7,7 @@ use crate::theme::{
     DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING,
 };
 use crate::tray::{AppTray, TrayAction};
+use crate::updater::{self, UpdateState, CURRENT_VERSION, GITHUB_REPO};
 use crate::viewer::{connect_viewer, ViewerSession, ViewerStatus};
 use crate::APP_ICON_PNG;
 use egui::{
@@ -31,6 +32,19 @@ enum HubTab {
     Share,
     Connect,
     Settings,
+}
+
+struct ViewerTab {
+    id: u64,
+    title: String,
+    session: ViewerSession,
+    remote_texture: Option<TextureHandle>,
+    last_fb_version: u64,
+    last_mouse_norm: Option<(f32, f32)>,
+    prev_ctrl: bool,
+    prev_shift: bool,
+    prev_alt: bool,
+    show_shortcuts_menu: bool,
 }
 
 pub struct LapiDeskApp {
@@ -64,16 +78,15 @@ pub struct LapiDeskApp {
     renaming_peer_code: Option<String>,
     rename_peer_input: String,
 
-    // Active viewer session
-    viewer: Option<ViewerSession>,
-    remote_texture: Option<TextureHandle>,
-    last_fb_version: u64,
-    last_mouse_norm: Option<(f32, f32)>,
-    prev_ctrl: bool,
-    prev_shift: bool,
-    prev_alt: bool,
+    // Multi-session viewer tabs (None = Home/Hub tab, Some(idx) = viewer_tabs[idx])
+    viewer_tabs: Vec<ViewerTab>,
+    active_viewer_tab: Option<usize>,
+    next_tab_id: u64,
     is_fullscreen: bool,
-    show_shortcuts_menu: bool,
+
+    // GitHub Releases auto-updater
+    update_state: Arc<Mutex<UpdateState>>,
+    update_checked: bool,
 
     // Shared transfers, chat, tray & toast
     transfers: TransferList,
@@ -114,6 +127,13 @@ impl LapiDeskApp {
             config.trusted_viewers.clone(),
             Arc::clone(&transfers),
         ));
+        host_shared.set_watch_peers(
+            config
+                .recent_peers
+                .iter()
+                .map(|p| p.code.clone())
+                .collect(),
+        );
         let tray = AppTray::try_new();
 
         Self {
@@ -140,15 +160,12 @@ impl LapiDeskApp {
             connect_error: None,
             renaming_peer_code: None,
             rename_peer_input: String::new(),
-            viewer: None,
-            remote_texture: None,
-            last_fb_version: 0,
-            last_mouse_norm: None,
-            prev_ctrl: false,
-            prev_shift: false,
-            prev_alt: false,
+            viewer_tabs: Vec::new(),
+            active_viewer_tab: None,
+            next_tab_id: 1,
             is_fullscreen: false,
-            show_shortcuts_menu: false,
+            update_state: Arc::new(Mutex::new(UpdateState::Idle)),
+            update_checked: false,
             transfers,
             show_transfers_drawer: false,
             show_chat_drawer: false,
@@ -189,13 +206,29 @@ impl LapiDeskApp {
             .trim_start_matches("tls://")
             .split(':')
             .next()
-            .unwrap_or("lapidesk.jokerlan.xyz");
+            .unwrap_or(DEFAULT_RELAY_ADDR);
         format!(
             "https://{}/#id={}&p={}",
             host,
             self.config.host_code,
             self.host_password.trim()
         )
+    }
+
+    fn sync_watch_peers(&self) {
+        self.host_shared.set_watch_peers(
+            self.config
+                .recent_peers
+                .iter()
+                .map(|p| p.code.clone())
+                .collect(),
+        );
+    }
+
+    fn sync_key_hooks(&self) {
+        for (i, t) in self.viewer_tabs.iter().enumerate() {
+            t.session.set_hook_active(self.active_viewer_tab == Some(i));
+        }
     }
 
     fn ensure_qr_texture(&mut self, ctx: &egui::Context) {
@@ -283,6 +316,17 @@ impl LapiDeskApp {
         }
         self.connect_error = None;
         self.config.remember_peer(&code, &format_code(&code));
+        self.sync_watch_peers();
+
+        let initial_title = self
+            .config
+            .recent_peers
+            .iter()
+            .find(|p| p.code == code)
+            .map(|p| p.label.clone())
+            .unwrap_or_else(|| format_code(&code));
+
+        let was_empty = self.viewer_tabs.is_empty();
 
         let _guard = self.rt.enter();
         let session = connect_viewer(
@@ -297,24 +341,49 @@ impl LapiDeskApp {
             Arc::clone(&self.transfers),
             ctx.clone(),
         );
-        self.viewer = Some(session);
-        self.remote_texture = None;
-        self.last_fb_version = 0;
-        self.show_shortcuts_menu = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(VIEWER_SIZE));
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.viewer_tabs.push(ViewerTab {
+            id: tab_id,
+            title: initial_title,
+            session,
+            remote_texture: None,
+            last_fb_version: 0,
+            last_mouse_norm: None,
+            prev_ctrl: false,
+            prev_shift: false,
+            prev_alt: false,
+            show_shortcuts_menu: false,
+        });
+        self.active_viewer_tab = Some(self.viewer_tabs.len() - 1);
+        self.sync_key_hooks();
+        if was_empty {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(VIEWER_SIZE));
+        }
     }
 
-    fn disconnect_viewer(&mut self, ctx: &egui::Context) {
-        if let Some(v) = self.viewer.take() {
-            v.disconnect();
+    fn close_viewer_tab(&mut self, idx: usize, ctx: &egui::Context) {
+        if idx >= self.viewer_tabs.len() {
+            return;
         }
-        self.remote_texture = None;
-        self.last_fb_version = 0;
-        if self.is_fullscreen {
-            self.is_fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        let removed = self.viewer_tabs.remove(idx);
+        removed.session.disconnect();
+
+        if self.viewer_tabs.is_empty() {
+            self.active_viewer_tab = None;
+            if self.is_fullscreen {
+                self.is_fullscreen = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HUB_SIZE));
+        } else if let Some(cur) = self.active_viewer_tab {
+            if cur == idx {
+                self.active_viewer_tab = Some(idx.min(self.viewer_tabs.len() - 1));
+            } else if cur > idx {
+                self.active_viewer_tab = Some(cur - 1);
+            }
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HUB_SIZE));
+        self.sync_key_hooks();
     }
 }
 
@@ -327,6 +396,11 @@ impl eframe::App for LapiDeskApp {
             if !self.service_running {
                 self.start_host_service(ctx);
             }
+        }
+
+        if !self.update_checked {
+            self.update_checked = true;
+            updater::check_for_updates(Arc::clone(&self.update_state), ctx.clone());
         }
 
         // Handle System Tray menu / click events
@@ -353,8 +427,18 @@ impl eframe::App for LapiDeskApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        if self.viewer.is_some() {
-            self.render_viewer_screen(ctx);
+        if !self.viewer_tabs.is_empty() {
+            self.render_session_tab_bar(ctx);
+        }
+
+        if let Some(tab_idx) = self.active_viewer_tab {
+            if tab_idx < self.viewer_tabs.len() {
+                self.render_viewer_screen(ctx, tab_idx);
+            } else {
+                self.active_viewer_tab = None;
+                self.sync_key_hooks();
+                self.render_tailremote_hub(ctx);
+            }
         } else {
             self.render_tailremote_hub(ctx);
         }
@@ -390,8 +474,8 @@ impl eframe::App for LapiDeskApp {
 
     fn on_exit(&mut self) {
         self.stop_host_service();
-        if let Some(v) = self.viewer.take() {
-            v.disconnect();
+        for tab in self.viewer_tabs.drain(..) {
+            tab.session.disconnect();
         }
         if let Some(tx) = self.local_relay_shutdown.take() {
             let _ = tx.send(());
@@ -400,6 +484,146 @@ impl eframe::App for LapiDeskApp {
 }
 
 impl LapiDeskApp {
+    /// Browser-style top tab strip shown whenever at least one remote session is open:
+    /// `[ Inicio ]  [ ● PC-1 × ]  [ ● PC-2 × ]  [ + ]`
+    fn render_session_tab_bar(&mut self, ctx: &egui::Context) {
+        let mut switch_to: Option<Option<usize>> = None;
+        let mut close_idx: Option<usize> = None;
+        let mut open_new_tab = false;
+
+        egui::TopBottomPanel::top("session_tab_bar")
+            .exact_height(36.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CANVAS)
+                    .inner_margin(Margin::symmetric(10.0, 4.0)),
+            )
+            .show(ctx, |ui| {
+                let r = ui.max_rect().expand2(Vec2::new(10.0, 4.0));
+                ui.painter().line_segment(
+                    [r.left_bottom(), r.right_bottom()],
+                    Stroke::new(1.0_f32, BORDER_SUBTLE),
+                );
+
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // Home / Hub tab
+                    let home_active = self.active_viewer_tab.is_none();
+                    if theme::button(
+                        ui,
+                        None,
+                        26.0,
+                        "Inicio",
+                        if home_active {
+                            BtnVariant::Primary
+                        } else {
+                            BtnVariant::Ghost
+                        },
+                    )
+                    .clicked()
+                    {
+                        switch_to = Some(None);
+                    }
+
+                    // Active remote session tabs
+                    for (idx, tab) in self.viewer_tabs.iter().enumerate() {
+                        let is_active = self.active_viewer_tab == Some(idx);
+                        let st = tab.session.status.lock().unwrap().clone();
+                        let dot_col = match &st {
+                            ViewerStatus::Connected { .. } => SUCCESS,
+                            ViewerStatus::Connecting
+                            | ViewerStatus::WaitingApproval { .. }
+                            | ViewerStatus::Reconnecting { .. } => WARNING,
+                            ViewerStatus::Error(_) => DANGER,
+                            ViewerStatus::Disconnected => TEXT_MUTED,
+                        };
+                        let label = match &st {
+                            ViewerStatus::Connected { host_name } if !host_name.is_empty() => {
+                                host_name.clone()
+                            }
+                            ViewerStatus::WaitingApproval { host_name }
+                                if !host_name.is_empty() =>
+                            {
+                                format!("{} (esperando...)", host_name)
+                            }
+                            _ => tab.title.clone(),
+                        };
+
+                        let fill = if is_active { BG_SURFACE } else { BG_SIDEBAR };
+                        let stroke = if is_active {
+                            Stroke::new(1.0, ACCENT_CYAN)
+                        } else {
+                            Stroke::new(1.0, BORDER_SUBTLE)
+                        };
+                        egui::Frame::none()
+                            .fill(fill)
+                            .rounding(Rounding::same(7.0))
+                            .stroke(stroke)
+                            .inner_margin(Margin::symmetric(8.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (dot_rect, _) = ui
+                                        .allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_rect.center(), 3.5, dot_col);
+
+                                    let resp = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(label)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(if is_active {
+                                                    TEXT_PRIMARY
+                                                } else {
+                                                    TEXT_SECONDARY
+                                                }),
+                                        )
+                                        .sense(Sense::click()),
+                                    );
+                                    if resp.clicked() {
+                                        switch_to = Some(Some(idx));
+                                    }
+
+                                    let close_resp = ui.add(
+                                        egui::Label::new(
+                                            RichText::new("✕")
+                                                .size(11.0)
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .sense(Sense::click()),
+                                    );
+                                    if close_resp.clicked() {
+                                        close_idx = Some(idx);
+                                    }
+                                });
+                            });
+                    }
+
+                    // "+" New connection tab button
+                    if theme::button(ui, Some(28.0), 26.0, "+", BtnVariant::Secondary)
+                        .on_hover_text("Nueva conexión")
+                        .clicked()
+                    {
+                        open_new_tab = true;
+                    }
+                });
+            });
+
+        if let Some(target) = switch_to {
+            self.active_viewer_tab = target;
+            self.sync_key_hooks();
+        }
+        if open_new_tab {
+            self.active_viewer_tab = None;
+            self.tab = HubTab::Connect;
+            self.sync_key_hooks();
+        }
+        if let Some(idx) = close_idx {
+            self.close_viewer_tab(idx, ctx);
+        }
+    }
+
     /// TailRemote-inspired compact 520px Hub:
     /// - Clean 48px header with brand icon, centered segmented tabs (Compartir | Conectar | Ajustes), and status pill
     /// - Single-column elevated cards with hairline dividers
@@ -486,6 +710,72 @@ impl LapiDeskApp {
                 });
             });
 
+        // Auto-update banner if a newer GitHub Release was found
+        let upd_snapshot = self.update_state.lock().unwrap().clone();
+        match upd_snapshot {
+            UpdateState::Available(info) => {
+                egui::TopBottomPanel::top("update_banner")
+                    .frame(
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(24, 34, 48))
+                            .inner_margin(Margin::symmetric(16.0, 7.0)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Nueva versión {} disponible",
+                                    info.version
+                                ))
+                                .size(12.0)
+                                .strong()
+                                .color(ACCENT_CYAN),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if theme::button(
+                                        ui,
+                                        None,
+                                        24.0,
+                                        "Actualizar",
+                                        BtnVariant::Primary,
+                                    )
+                                    .clicked()
+                                    {
+                                        updater::download_and_install(
+                                            info.clone(),
+                                            Arc::clone(&self.update_state),
+                                            ctx.clone(),
+                                        );
+                                    }
+                                    if theme::button(ui, None, 24.0, "Ver", BtnVariant::Ghost)
+                                        .clicked()
+                                    {
+                                        updater::open_url(&info.html_url);
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+            UpdateState::Downloading(msg) => {
+                egui::TopBottomPanel::top("update_banner_dl")
+                    .frame(
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(24, 34, 48))
+                            .inner_margin(Margin::symmetric(16.0, 7.0)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(msg).size(12.0).color(ACCENT_CYAN));
+                        });
+                    });
+            }
+            _ => {}
+        }
+
         // --- FOOTER BAR (TailRemote footerBar) ---
         egui::TopBottomPanel::bottom("hub_footer")
             .exact_height(34.0)
@@ -520,7 +810,7 @@ impl LapiDeskApp {
             });
 
         if self.show_chat_drawer && matches!(host_state, HostState::InSession { .. }) {
-            self.render_chat_drawer(ctx, false);
+            self.render_chat_drawer(ctx, None);
         }
 
         // --- MAIN SINGLE-COLUMN HUB CONTENT ---
@@ -1032,6 +1322,7 @@ impl LapiDeskApp {
                         let c = normalize_code(&self.remote_code_input);
                         if c.len() >= 4 {
                             self.config.remember_peer(&c, &format_code(&c));
+                            self.sync_watch_peers();
                             self.renaming_peer_code = Some(c);
                             self.rename_peer_input.clear();
                         }
@@ -1102,25 +1393,41 @@ impl LapiDeskApp {
                                     .clicked()
                                 {
                                     self.config.remove_peer(&p.code);
+                                    self.sync_watch_peers();
                                     self.renaming_peer_code = None;
                                 }
                             });
                         } else {
+                            let is_online = self.host_shared.is_peer_online(&p.code);
                             let (row, _) =
                                 ui.allocate_exact_size(Vec2::new(iw, 44.0), Sense::hover());
+
+                            // Online / Offline presence dot
+                            let dot_center = egui::pos2(row.left() + 8.0, row.top() + 14.0);
+                            ui.painter().circle_filled(
+                                dot_center,
+                                4.0,
+                                if is_online { SUCCESS } else { TEXT_MUTED },
+                            );
+
                             ui.painter().text(
-                                egui::pos2(row.left() + 4.0, row.top() + 14.0),
+                                egui::pos2(row.left() + 20.0, row.top() + 14.0),
                                 Align2::LEFT_CENTER,
                                 &p.label,
                                 FontId::proportional(13.5),
                                 TEXT_PRIMARY,
                             );
+                            let sub_text = if is_online {
+                                format!("{}  •  En línea", format_code(&p.code))
+                            } else {
+                                format!("{}  •  Desconectado", format_code(&p.code))
+                            };
                             ui.painter().text(
-                                egui::pos2(row.left() + 4.0, row.top() + 31.0),
+                                egui::pos2(row.left() + 20.0, row.top() + 31.0),
                                 Align2::LEFT_CENTER,
-                                format_code(&p.code),
-                                FontId::monospace(11.5),
-                                TEXT_MUTED,
+                                sub_text,
+                                FontId::monospace(11.0),
+                                if is_online { SUCCESS } else { TEXT_MUTED },
                             );
 
                             let edit_rect = Rect::from_center_size(
@@ -1392,7 +1699,7 @@ impl LapiDeskApp {
                         inp_w,
                         36.0,
                         &mut self.config.relay_addr,
-                        "lapidesk.jokerlan.xyz",
+                        DEFAULT_RELAY_ADDR,
                         false,
                         true,
                         13.0,
@@ -1409,7 +1716,7 @@ impl LapiDeskApp {
                     if theme::button(ui, Some(reset_w), 36.0, "Restaurar", BtnVariant::Secondary)
                         .clicked()
                     {
-                        self.config.relay_addr = "lapidesk.jokerlan.xyz".to_string();
+                        self.config.relay_addr = DEFAULT_RELAY_ADDR.to_string();
                         self.config.save();
                         if self.host_handle.is_some() {
                             self.start_host_service(ctx);
@@ -1425,9 +1732,94 @@ impl LapiDeskApp {
                     self.toggle_local_relay();
                 }
             });
+
+        // Card 4: Actualizaciones automáticas (GitHub Releases)
+        ui.add_space(12.0);
+        egui::Frame::none()
+            .fill(BG_SURFACE)
+            .rounding(Rounding::same(14.0))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .inner_margin(Margin::same(16.0))
+            .show(ui, |ui| {
+                let iw = w - 32.0;
+                ui.set_width(iw);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Actualizaciones (v{})", CURRENT_VERSION))
+                            .size(14.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::button(ui, None, 28.0, "GitHub", BtnVariant::Ghost).clicked() {
+                            updater::open_url(&format!("https://github.com/{}", GITHUB_REPO));
+                        }
+                        if theme::button(ui, None, 28.0, "Buscar", BtnVariant::Secondary).clicked()
+                        {
+                            updater::check_for_updates(Arc::clone(&self.update_state), ctx.clone());
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let upd = self.update_state.lock().unwrap().clone();
+                match upd {
+                    UpdateState::Idle | UpdateState::UpToDate => {
+                        ui.label(
+                            RichText::new("Tenés la última versión instalada.")
+                                .size(12.0)
+                                .color(SUCCESS),
+                        );
+                    }
+                    UpdateState::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Buscando actualizaciones en GitHub...")
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            );
+                        });
+                    }
+                    UpdateState::Available(info) => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Disponible: {}", info.version))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(ACCENT_CYAN),
+                            );
+                            if theme::button(
+                                ui,
+                                None,
+                                28.0,
+                                "Actualizar ahora",
+                                BtnVariant::Primary,
+                            )
+                            .clicked()
+                            {
+                                updater::download_and_install(
+                                    info,
+                                    Arc::clone(&self.update_state),
+                                    ctx.clone(),
+                                );
+                            }
+                        });
+                    }
+                    UpdateState::Downloading(msg) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(msg).size(12.0).color(ACCENT_CYAN));
+                        });
+                    }
+                    UpdateState::Error(e) => {
+                        ui.label(RichText::new(e).size(11.5).color(WARNING));
+                    }
+                }
+            });
     }
 
-    fn render_viewer_screen(&mut self, ctx: &egui::Context) {
+    fn render_viewer_screen(&mut self, ctx: &egui::Context, tab_idx: usize) {
         let mut should_disconnect = false;
         let mut pick_files = false;
         let mut new_quality: Option<(u8, u8)> = None;
@@ -1444,10 +1836,14 @@ impl LapiDeskApp {
             auto_q_val,
             view_only_val,
             capture_os_val,
+            secure_desktop_val,
             monitors,
             active_mon,
+            unread,
+            show_shortcuts_val,
         ) = {
-            let v = self.viewer.as_ref().unwrap();
+            let tab = &self.viewer_tabs[tab_idx];
+            let v = &tab.session;
             let st = v.status.lock().unwrap().clone();
             let fps = v.fps.load(Ordering::Relaxed);
             let ping = v.ping_ms.load(Ordering::Relaxed);
@@ -1463,8 +1859,10 @@ impl LapiDeskApp {
             let aq = v.auto_quality.load(Ordering::Relaxed);
             let vo = v.view_only.load(Ordering::Relaxed);
             let os = v.capture_os_keys.load(Ordering::Relaxed);
+            let sd = v.secure_desktop.load(Ordering::Relaxed);
             let mons = v.monitors.lock().unwrap().clone();
             let act = *v.active_monitor.lock().unwrap();
+            let unread = v.chat_unread.load(Ordering::Relaxed);
             (
                 v.remote_code.clone(),
                 st,
@@ -1477,8 +1875,11 @@ impl LapiDeskApp {
                 aq,
                 vo,
                 os,
+                sd,
                 mons,
                 act,
+                unread,
+                tab.show_shortcuts_menu,
             )
         };
 
@@ -1500,6 +1901,14 @@ impl LapiDeskApp {
                             ui.spinner();
                             theme::status_pill(ui, "Conectando...", WARNING);
                         }
+                        ViewerStatus::WaitingApproval { host_name } => {
+                            ui.spinner();
+                            theme::status_pill(
+                                ui,
+                                &format!("Esperando aprobación en {}...", host_name),
+                                WARNING,
+                            );
+                        }
                         ViewerStatus::Connected { host_name } => {
                             theme::status_pill(ui, host_name, SUCCESS);
                             ui.label(
@@ -1508,6 +1917,9 @@ impl LapiDeskApp {
                                     .monospace()
                                     .color(TEXT_SECONDARY),
                             );
+                            if secure_desktop_val {
+                                theme::status_pill(ui, "UAC activo", WARNING);
+                            }
                         }
                         ViewerStatus::Reconnecting { attempt, .. } => {
                             ui.spinner();
@@ -1561,11 +1973,6 @@ impl LapiDeskApp {
                             pick_files = true;
                         }
 
-                        let unread = self
-                            .viewer
-                            .as_ref()
-                            .map(|v| v.chat_unread.load(Ordering::Relaxed))
-                            .unwrap_or(0);
                         let chat_btn = if unread > 0 {
                             format!("Chat ({})", unread)
                         } else {
@@ -1586,9 +1993,10 @@ impl LapiDeskApp {
                         {
                             self.show_chat_drawer = !self.show_chat_drawer;
                             if self.show_chat_drawer {
-                                if let Some(v) = &self.viewer {
-                                    v.chat_unread.store(0, Ordering::Relaxed);
-                                }
+                                self.viewer_tabs[tab_idx]
+                                    .session
+                                    .chat_unread
+                                    .store(0, Ordering::Relaxed);
                             }
                         }
 
@@ -1597,7 +2005,7 @@ impl LapiDeskApp {
                             None,
                             30.0,
                             "Atajos ▾",
-                            if self.show_shortcuts_menu {
+                            if show_shortcuts_val {
                                 BtnVariant::Primary
                             } else {
                                 BtnVariant::Secondary
@@ -1605,7 +2013,7 @@ impl LapiDeskApp {
                         )
                         .clicked()
                         {
-                            self.show_shortcuts_menu = !self.show_shortcuts_menu;
+                            self.viewer_tabs[tab_idx].show_shortcuts_menu = !show_shortcuts_val;
                         }
 
                         if theme::button(
@@ -1621,9 +2029,9 @@ impl LapiDeskApp {
                         )
                         .clicked()
                         {
-                            if let Some(v) = &self.viewer {
-                                v.set_capture_os_keys(!capture_os_val);
-                            }
+                            self.viewer_tabs[tab_idx]
+                                .session
+                                .set_capture_os_keys(!capture_os_val);
                         }
 
                         if theme::button(
@@ -1640,13 +2048,12 @@ impl LapiDeskApp {
                         .clicked()
                         {
                             let next = !mic_val;
-                            if let Some(v) = &self.viewer {
-                                v.mic_enabled.store(next, Ordering::Relaxed);
-                                v.send(SessionMessage::SetAudioOptions {
-                                    system_audio: sys_audio_val,
-                                    mic_enabled: next,
-                                });
-                            }
+                            let v = &self.viewer_tabs[tab_idx].session;
+                            v.mic_enabled.store(next, Ordering::Relaxed);
+                            v.send(SessionMessage::SetAudioOptions {
+                                system_audio: sys_audio_val,
+                                mic_enabled: next,
+                            });
                         }
 
                         if theme::button(
@@ -1663,13 +2070,12 @@ impl LapiDeskApp {
                         .clicked()
                         {
                             let next = !sys_audio_val;
-                            if let Some(v) = &self.viewer {
-                                v.system_audio.store(next, Ordering::Relaxed);
-                                v.send(SessionMessage::SetAudioOptions {
-                                    system_audio: next,
-                                    mic_enabled: mic_val,
-                                });
-                            }
+                            let v = &self.viewer_tabs[tab_idx].session;
+                            v.system_audio.store(next, Ordering::Relaxed);
+                            v.send(SessionMessage::SetAudioOptions {
+                                system_audio: next,
+                                mic_enabled: mic_val,
+                            });
                         }
 
                         if theme::button(
@@ -1685,9 +2091,10 @@ impl LapiDeskApp {
                         )
                         .clicked()
                         {
-                            if let Some(v) = &self.viewer {
-                                v.view_only.store(!view_only_val, Ordering::Relaxed);
-                            }
+                            self.viewer_tabs[tab_idx]
+                                .session
+                                .view_only
+                                .store(!view_only_val, Ordering::Relaxed);
                         }
 
                         if monitors.len() > 1 {
@@ -1704,9 +2111,7 @@ impl LapiDeskApp {
                                 theme::segmented_control(ui, &opt_refs, sel_idx, 30.0)
                             {
                                 let next_mon = if idx < monitors.len() { Some(idx) } else { None };
-                                if let Some(v) = &self.viewer {
-                                    v.select_monitor(next_mon);
-                                }
+                                self.viewer_tabs[tab_idx].session.select_monitor(next_mon);
                             }
                         }
 
@@ -1728,14 +2133,16 @@ impl LapiDeskApp {
                             if idx == 0 {
                                 self.config.auto_quality = true;
                                 self.config.save();
-                                if let Some(v) = &self.viewer {
-                                    v.auto_quality.store(true, Ordering::Relaxed);
-                                }
+                                self.viewer_tabs[tab_idx]
+                                    .session
+                                    .auto_quality
+                                    .store(true, Ordering::Relaxed);
                             } else {
                                 self.config.auto_quality = false;
-                                if let Some(v) = &self.viewer {
-                                    v.auto_quality.store(false, Ordering::Relaxed);
-                                }
+                                self.viewer_tabs[tab_idx]
+                                    .session
+                                    .auto_quality
+                                    .store(false, Ordering::Relaxed);
                                 new_quality = Some(match idx {
                                     1 => (45, 20),
                                     2 => (65, 24),
@@ -1753,22 +2160,22 @@ impl LapiDeskApp {
             self.config.quality = q;
             self.config.max_fps = fps_val;
             self.config.save();
-            if let Some(v) = &self.viewer {
-                v.send(SessionMessage::SetQuality {
+            self.viewer_tabs[tab_idx]
+                .session
+                .send(SessionMessage::SetQuality {
                     quality: q,
                     max_fps: fps_val,
                 });
-            }
         }
 
         if pick_files {
             if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                if let Some(v) = &self.viewer {
-                    for p in paths {
-                        v.send_file(p, FileTarget::Downloads);
-                    }
-                    self.show_transfers_drawer = true;
+                for p in paths {
+                    self.viewer_tabs[tab_idx]
+                        .session
+                        .send_file(p, FileTarget::Downloads);
                 }
+                self.show_transfers_drawer = true;
             }
         }
 
@@ -1786,13 +2193,11 @@ impl LapiDeskApp {
             } else {
                 FileTarget::Clipboard
             };
-            if let Some(v) = &self.viewer {
-                for f in dropped {
-                    if let Some(path) = f.path {
-                        if path.is_file() {
-                            v.send_file(path, target);
-                            self.show_transfers_drawer = true;
-                        }
+            for f in dropped {
+                if let Some(path) = f.path {
+                    if path.is_file() {
+                        self.viewer_tabs[tab_idx].session.send_file(path, target);
+                        self.show_transfers_drawer = true;
                     }
                 }
             }
@@ -1802,34 +2207,39 @@ impl LapiDeskApp {
             self.render_transfers_drawer(ctx);
         }
         if self.show_chat_drawer {
-            self.render_chat_drawer(ctx, true);
+            self.render_chat_drawer(ctx, Some(tab_idx));
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::BLACK))
             .show(ctx, |ui| {
-                if let Some(v) = &self.viewer {
-                    let fb = v.framebuffer.lock().unwrap();
-                    if fb.width > 0 && fb.height > 0 && fb.version != self.last_fb_version {
+                {
+                    let tab = &mut self.viewer_tabs[tab_idx];
+                    let fb = tab.session.framebuffer.lock().unwrap();
+                    if fb.width > 0 && fb.height > 0 && fb.version != tab.last_fb_version {
                         let image =
                             ColorImage::from_rgba_unmultiplied([fb.width, fb.height], &fb.rgba);
-                        match &mut self.remote_texture {
+                        match &mut tab.remote_texture {
                             Some(tex) => tex.set(image, TextureOptions::LINEAR),
                             None => {
-                                self.remote_texture = Some(ctx.load_texture(
-                                    "remote_screen",
+                                tab.remote_texture = Some(ctx.load_texture(
+                                    format!("remote_screen_{}", tab.id),
                                     image,
                                     TextureOptions::LINEAR,
                                 ));
                             }
                         }
-                        self.last_fb_version = fb.version;
+                        tab.last_fb_version = fb.version;
                     }
                 }
 
-                if let Some(tex) = &self.remote_texture {
+                let tex_info = self.viewer_tabs[tab_idx]
+                    .remote_texture
+                    .as_ref()
+                    .map(|t| (t.id(), t.size_vec2()));
+
+                if let Some((tex_id, tex_size)) = tex_info {
                     let avail = ui.available_size();
-                    let tex_size = tex.size_vec2();
                     let scale = (avail.x / tex_size.x).min(avail.y / tex_size.y).max(0.01);
                     let display_size = tex_size * scale;
 
@@ -1837,23 +2247,62 @@ impl LapiDeskApp {
                         ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
                     let img_rect = Rect::from_center_size(rect.center(), display_size);
                     ui.painter().image(
-                        tex.id(),
+                        tex_id,
                         img_rect,
                         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
 
                     if !view_only_val {
-                        self.forward_input(ctx, img_rect, &response);
+                        self.forward_input(ctx, tab_idx, img_rect, &response);
                     }
                 } else {
                     ui.centered_and_justified(|ui| match &status {
                         ViewerStatus::Connecting => {
-                            ui.label(
-                                RichText::new("Estableciendo túnel cifrado E2E...")
-                                    .size(16.0)
+                            ui.vertical_centered(|ui| {
+                                ui.spinner();
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("Estableciendo túnel cifrado E2E...")
+                                        .size(16.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                        }
+                        ViewerStatus::WaitingApproval { host_name } => {
+                            ui.vertical_centered(|ui| {
+                                ui.spinner();
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Esperando aprobación en {}...",
+                                        host_name
+                                    ))
+                                    .size(16.5)
+                                    .strong()
+                                    .color(WARNING),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Avisale a la otra persona que acepte la conexión en su pantalla.",
+                                    )
+                                    .size(13.0)
                                     .color(TEXT_SECONDARY),
-                            );
+                                );
+                                ui.add_space(14.0);
+                                if theme::button(
+                                    ui,
+                                    Some(140.0),
+                                    36.0,
+                                    "Cancelar",
+                                    BtnVariant::Secondary,
+                                )
+                                .clicked()
+                                {
+                                    should_disconnect = true;
+                                }
+                            });
                         }
                         ViewerStatus::Reconnecting { attempt, reason } => {
                             ui.vertical_centered(|ui| {
@@ -1890,7 +2339,7 @@ impl LapiDeskApp {
                                     ui,
                                     Some(160.0),
                                     38.0,
-                                    "Volver al inicio",
+                                    "Cerrar pestaña",
                                     BtnVariant::Secondary,
                                 )
                                 .clicked()
@@ -1911,7 +2360,7 @@ impl LapiDeskApp {
                                     ui,
                                     Some(160.0),
                                     38.0,
-                                    "Volver al inicio",
+                                    "Cerrar pestaña",
                                     BtnVariant::Secondary,
                                 )
                                 .clicked()
@@ -1930,9 +2379,47 @@ impl LapiDeskApp {
                     });
                 }
 
+                // UAC / Secure Desktop overlay when Windows blocks normal capture on the remote host
+                if secure_desktop_val && matches!(status, ViewerStatus::Connected { .. }) {
+                    let screen = ui.max_rect();
+                    ui.painter().rect_filled(
+                        screen,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(10, 12, 17, 165),
+                    );
+                    let card = Rect::from_center_size(screen.center(), Vec2::new(450.0, 145.0));
+                    ui.painter().rect(
+                        card,
+                        Rounding::same(14.0),
+                        BG_SURFACE,
+                        Stroke::new(1.5_f32, WARNING),
+                    );
+                    ui.painter().text(
+                        egui::pos2(card.center().x, card.top() + 34.0),
+                        Align2::CENTER_CENTER,
+                        "Permisos UAC solicitados en el equipo remoto",
+                        FontId::proportional(15.5),
+                        WARNING,
+                    );
+                    ui.painter().text(
+                        egui::pos2(card.center().x, card.top() + 68.0),
+                        Align2::CENTER_CENTER,
+                        "Windows mostró un cartel de permisos (Sí / No). Esperá a que la otra persona confirme.",
+                        FontId::proportional(12.0),
+                        TEXT_PRIMARY,
+                    );
+                    ui.painter().text(
+                        egui::pos2(card.center().x, card.top() + 102.0),
+                        Align2::CENTER_CENTER,
+                        "Tip: instalá el Servicio Permanente en Ajustes del equipo remoto para controlar UAC.",
+                        FontId::proportional(11.0),
+                        TEXT_MUTED,
+                    );
+                }
+
                 // Reconnecting overlay
                 if let ViewerStatus::Reconnecting { attempt, reason } = &status {
-                    if self.remote_texture.is_some() {
+                    if self.viewer_tabs[tab_idx].remote_texture.is_some() {
                         let screen = ui.max_rect();
                         ui.painter().rect_filled(
                             screen,
@@ -1964,9 +2451,9 @@ impl LapiDeskApp {
                 }
 
                 // Floating OS Shortcuts palette
-                if self.show_shortcuts_menu {
+                if self.viewer_tabs[tab_idx].show_shortcuts_menu {
                     egui::Area::new(egui::Id::new("shortcuts_palette"))
-                        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-16.0, 52.0))
+                        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-16.0, 88.0))
                         .show(ctx, |ui| {
                             egui::Frame::none()
                                 .fill(BG_SURFACE)
@@ -2005,12 +2492,10 @@ impl LapiDeskApp {
                                         )
                                         .clicked()
                                         {
-                                            if let Some(v) = &self.viewer {
-                                                v.send(SessionMessage::KeyCombo {
-                                                    vks: vks.to_vec(),
-                                                });
-                                            }
-                                            self.show_shortcuts_menu = false;
+                                            self.viewer_tabs[tab_idx].session.send(
+                                                SessionMessage::KeyCombo { vks: vks.to_vec() },
+                                            );
+                                            self.viewer_tabs[tab_idx].show_shortcuts_menu = false;
                                         }
                                     }
                                     if theme::button(
@@ -2022,10 +2507,10 @@ impl LapiDeskApp {
                                     )
                                     .clicked()
                                     {
-                                        if let Some(v) = &self.viewer {
-                                            v.send(SessionMessage::SendCtrlAltDel);
-                                        }
-                                        self.show_shortcuts_menu = false;
+                                        self.viewer_tabs[tab_idx]
+                                            .session
+                                            .send(SessionMessage::SendCtrlAltDel);
+                                        self.viewer_tabs[tab_idx].show_shortcuts_menu = false;
                                     }
                                 });
                         });
@@ -2095,25 +2580,30 @@ impl LapiDeskApp {
             });
 
         if should_disconnect {
-            self.disconnect_viewer(ctx);
+            self.close_viewer_tab(tab_idx, ctx);
         }
     }
 
-    fn forward_input(&mut self, ctx: &egui::Context, img_rect: Rect, response: &egui::Response) {
-        let Some(v) = &self.viewer else {
-            return;
-        };
+    fn forward_input(
+        &mut self,
+        ctx: &egui::Context,
+        tab_idx: usize,
+        img_rect: Rect,
+        response: &egui::Response,
+    ) {
+        let tab = &mut self.viewer_tabs[tab_idx];
+        let v = &tab.session;
 
         if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
             if img_rect.contains(pos) {
                 let nx = ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0);
                 let ny = ((pos.y - img_rect.top()) / img_rect.height()).clamp(0.0, 1.0);
-                let changed = match self.last_mouse_norm {
+                let changed = match tab.last_mouse_norm {
                     Some((lx, ly)) => (lx - nx).abs() > 0.0005 || (ly - ny).abs() > 0.0005,
                     None => true,
                 };
                 if changed {
-                    self.last_mouse_norm = Some((nx, ny));
+                    tab.last_mouse_norm = Some((nx, ny));
                     v.send(SessionMessage::MouseMove { x: nx, y: ny });
                 }
             }
@@ -2121,27 +2611,31 @@ impl LapiDeskApp {
 
         let events = ctx.input(|i| i.events.clone());
         let mods = ctx.input(|i| i.modifiers);
+        let ui_wants_kb = ctx.wants_keyboard_input();
 
-        if mods.ctrl != self.prev_ctrl {
-            self.prev_ctrl = mods.ctrl;
-            v.send(SessionMessage::KeyEvent {
-                vk: 0x11,
-                pressed: mods.ctrl,
-            });
-        }
-        if mods.shift != self.prev_shift {
-            self.prev_shift = mods.shift;
-            v.send(SessionMessage::KeyEvent {
-                vk: 0x10,
-                pressed: mods.shift,
-            });
-        }
-        if mods.alt != self.prev_alt {
-            self.prev_alt = mods.alt;
-            v.send(SessionMessage::KeyEvent {
-                vk: 0x12,
-                pressed: mods.alt,
-            });
+        if !ui_wants_kb {
+            let ctrl_down = mods.ctrl || mods.command;
+            if ctrl_down != tab.prev_ctrl {
+                tab.prev_ctrl = ctrl_down;
+                v.send(SessionMessage::KeyEvent {
+                    vk: 0x11,
+                    pressed: ctrl_down,
+                });
+            }
+            if mods.shift != tab.prev_shift {
+                tab.prev_shift = mods.shift;
+                v.send(SessionMessage::KeyEvent {
+                    vk: 0x10,
+                    pressed: mods.shift,
+                });
+            }
+            if mods.alt != tab.prev_alt {
+                tab.prev_alt = mods.alt;
+                v.send(SessionMessage::KeyEvent {
+                    vk: 0x12,
+                    pressed: mods.alt,
+                });
+            }
         }
 
         let pointer_in_canvas = response.hovered()
@@ -2149,6 +2643,17 @@ impl LapiDeskApp {
                 .input(|i| i.pointer.interact_pos())
                 .map(|p| img_rect.contains(p))
                 .unwrap_or(false);
+
+        let send_ctrl_shortcut = |vk: u16, prev_ctrl: bool| {
+            if prev_ctrl {
+                v.send(SessionMessage::KeyEvent { vk, pressed: true });
+                v.send(SessionMessage::KeyEvent { vk, pressed: false });
+            } else {
+                v.send(SessionMessage::KeyCombo {
+                    vks: vec![0x11, vk],
+                });
+            }
+        };
 
         for ev in events {
             match ev {
@@ -2182,8 +2687,17 @@ impl LapiDeskApp {
                         }
                     }
                 }
-                egui::Event::Text(text) => {
-                    if !mods.ctrl && !mods.alt && !text.is_empty() {
+                egui::Event::Copy if !ui_wants_kb => {
+                    send_ctrl_shortcut(0x43, tab.prev_ctrl); // Ctrl+C
+                }
+                egui::Event::Cut if !ui_wants_kb => {
+                    send_ctrl_shortcut(0x58, tab.prev_ctrl); // Ctrl+X
+                }
+                egui::Event::Paste(_) if !ui_wants_kb => {
+                    send_ctrl_shortcut(0x56, tab.prev_ctrl); // Ctrl+V
+                }
+                egui::Event::Text(text) if !ui_wants_kb => {
+                    if !mods.ctrl && !mods.command && !mods.alt && !text.is_empty() {
                         v.send(SessionMessage::TextInput { text });
                     }
                 }
@@ -2192,10 +2706,10 @@ impl LapiDeskApp {
                     pressed,
                     modifiers,
                     ..
-                } => {
+                } if !ui_wants_kb => {
                     if let Some(vk) = egui_key_to_vk(key) {
                         let is_special = is_control_or_nav_key(key);
-                        if is_special || modifiers.ctrl || modifiers.alt {
+                        if is_special || modifiers.ctrl || modifiers.command || modifiers.alt {
                             v.send(SessionMessage::KeyEvent { vk, pressed });
                         }
                     }
@@ -2205,7 +2719,7 @@ impl LapiDeskApp {
         }
     }
 
-    fn render_chat_drawer(&mut self, ctx: &egui::Context, is_viewer: bool) {
+    fn render_chat_drawer(&mut self, ctx: &egui::Context, viewer_tab_idx: Option<usize>) {
         egui::SidePanel::right("chat_panel")
             .exact_width(280.0)
             .frame(
@@ -2229,12 +2743,12 @@ impl LapiDeskApp {
                 });
                 ui.add_space(8.0);
 
-                let msgs: Vec<ChatEntry> = if is_viewer {
-                    self.viewer
-                        .as_ref()
-                        .map(|v| {
-                            v.chat_unread.store(0, Ordering::Relaxed);
-                            v.chat_messages.lock().unwrap().clone()
+                let msgs: Vec<ChatEntry> = if let Some(idx) = viewer_tab_idx {
+                    self.viewer_tabs
+                        .get(idx)
+                        .map(|t| {
+                            t.session.chat_unread.store(0, Ordering::Relaxed);
+                            t.session.chat_messages.lock().unwrap().clone()
                         })
                         .unwrap_or_default()
                 } else {
@@ -2306,9 +2820,9 @@ impl LapiDeskApp {
                     {
                         let txt = std::mem::take(&mut self.chat_input);
                         if !txt.trim().is_empty() {
-                            if is_viewer {
-                                if let Some(v) = &self.viewer {
-                                    v.send_chat(txt);
+                            if let Some(idx) = viewer_tab_idx {
+                                if let Some(t) = self.viewer_tabs.get(idx) {
+                                    t.session.send_chat(txt);
                                 }
                             } else {
                                 self.host_shared.send_chat(txt);

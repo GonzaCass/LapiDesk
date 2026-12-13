@@ -3,6 +3,13 @@ use lapidesk_protocol::generate_host_code;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Default relay address baked at compile time via `LAPIDESK_DEFAULT_RELAY`,
+/// falling back to a generic self-hosted placeholder for public builds.
+pub const DEFAULT_RELAY_ADDR: &str = match option_env!("LAPIDESK_DEFAULT_RELAY") {
+    Some(v) => v,
+    None => "relay.example.com",
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentPeer {
     pub code: String,
@@ -64,7 +71,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             host_code: generate_host_code(),
-            relay_addr: "lapidesk.jokerlan.xyz".to_string(),
+            relay_addr: DEFAULT_RELAY_ADDR.to_string(),
             quality: 65,
             max_fps: 24,
             auto_quality: true,

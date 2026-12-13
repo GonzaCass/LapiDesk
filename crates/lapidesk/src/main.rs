@@ -12,6 +12,7 @@ mod keyhook;
 mod theme;
 mod tray;
 mod ui;
+mod updater;
 mod viewer;
 
 use std::sync::Arc;
@@ -34,6 +35,8 @@ fn load_viewport_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
+
     // Handle Windows Service & elevation CLI actions before opening GUI
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--service") {
@@ -58,7 +61,7 @@ fn main() -> eframe::Result<()> {
         let out = serde_json::json!({
             "host_code": cfg.host_code,
             "relay_addr": cfg.relay_addr,
-            "web_url": format!("https://{}/#id={}", cfg.relay_addr.split(':').next().unwrap_or("lapidesk.jokerlan.xyz"), cfg.host_code),
+            "web_url": format!("https://{}/#id={}", cfg.relay_addr.split(':').next().unwrap_or(config::DEFAULT_RELAY_ADDR), cfg.host_code),
             "is_elevated": elevate::is_elevated(),
             "service_installed": elevate::is_service_installed(),
             "service_running": elevate::is_service_running(),

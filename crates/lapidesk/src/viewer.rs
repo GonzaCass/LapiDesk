@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewerStatus {
     Connecting,
+    WaitingApproval { host_name: String },
     Connected { host_name: String },
     Reconnecting { attempt: u32, reason: String },
     Error(String),
@@ -90,6 +91,7 @@ pub struct ViewerSession {
     pub monitors: Arc<Mutex<Vec<MonitorInfo>>>,
     pub active_monitor: Arc<Mutex<Option<usize>>>,
     pub host_privileges: Arc<Mutex<(bool, bool)>>,
+    pub secure_desktop: Arc<AtomicBool>,
     pub out_tx: mpsc::Sender<SessionMessage>,
     pub clipboard_sync: Arc<AtomicBool>,
     pub system_audio: Arc<AtomicBool>,
@@ -130,6 +132,11 @@ impl ViewerSession {
     pub fn set_capture_os_keys(&self, enabled: bool) {
         self.capture_os_keys.store(enabled, Ordering::Relaxed);
         self.key_hook.set_enabled(enabled);
+    }
+
+    pub fn set_hook_active(&self, active: bool) {
+        let want = active && self.capture_os_keys.load(Ordering::Relaxed);
+        self.key_hook.set_enabled(want);
     }
 
     pub fn send_chat(&self, text: String) {
@@ -174,6 +181,7 @@ pub fn connect_viewer(
     let monitors = Arc::new(Mutex::new(Vec::new()));
     let active_monitor = Arc::new(Mutex::new(Some(0)));
     let host_privileges = Arc::new(Mutex::new((false, false)));
+    let secure_desktop = Arc::new(AtomicBool::new(false));
     let (out_tx, out_rx) = mpsc::channel::<SessionMessage>(128);
     let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
     let clipboard_sync = Arc::new(AtomicBool::new(clipboard_sync_init));
@@ -198,6 +206,7 @@ pub fn connect_viewer(
     let mon_c = Arc::clone(&monitors);
     let act_c = Arc::clone(&active_monitor);
     let priv_c = Arc::clone(&host_privileges);
+    let sec_c = Arc::clone(&secure_desktop);
     let cb_c = Arc::clone(&clipboard_sync);
     let sys_a_c = Arc::clone(&system_audio);
     let mic_c = Arc::clone(&mic_enabled);
@@ -232,6 +241,7 @@ pub fn connect_viewer(
                 &mon_c,
                 &act_c,
                 &priv_c,
+                &sec_c,
                 &tx_c,
                 &out_rx,
                 &cb_c,
@@ -312,6 +322,7 @@ pub fn connect_viewer(
         monitors,
         active_monitor,
         host_privileges,
+        secure_desktop,
         out_tx,
         clipboard_sync,
         system_audio,
@@ -349,6 +360,7 @@ async fn run_viewer_once(
     monitors: &Arc<Mutex<Vec<MonitorInfo>>>,
     active_monitor: &Arc<Mutex<Option<usize>>>,
     host_privileges: &Arc<Mutex<(bool, bool)>>,
+    secure_desktop: &Arc<AtomicBool>,
     out_tx: &mpsc::Sender<SessionMessage>,
     out_rx: &Arc<tokio::sync::Mutex<mpsc::Receiver<SessionMessage>>>,
     clipboard_sync: &Arc<AtomicBool>,
@@ -422,24 +434,36 @@ async fn run_viewer_once(
     .await
     .map_err(|e| ViewerErr::Transient(e.to_string()))?;
 
-    let auth_res: SessionMessage = enc
-        .recv()
-        .await
-        .map_err(|e| ViewerErr::Transient(e.to_string()))?;
-    match auth_res {
-        SessionMessage::AuthResult { accepted: true, .. } => {}
-        SessionMessage::AuthResult {
-            accepted: false,
-            reason,
-        } => {
-            return Err(ViewerErr::FatalAuth(
-                reason.unwrap_or_else(|| "Contraseña incorrecta".to_string()),
-            ));
-        }
-        _ => {
-            return Err(ViewerErr::Transient(
-                "Respuesta de autenticación inválida".to_string(),
-            ))
+    secure_desktop.store(false, Ordering::Relaxed);
+
+    loop {
+        let auth_msg: SessionMessage = enc
+            .recv()
+            .await
+            .map_err(|e| ViewerErr::Transient(e.to_string()))?;
+        match auth_msg {
+            SessionMessage::AuthPending {
+                host_name: pending_host,
+            } => {
+                *status.lock().unwrap() = ViewerStatus::WaitingApproval {
+                    host_name: pending_host,
+                };
+                ctx.request_repaint();
+            }
+            SessionMessage::AuthResult { accepted: true, .. } => break,
+            SessionMessage::AuthResult {
+                accepted: false,
+                reason,
+            } => {
+                return Err(ViewerErr::FatalAuth(
+                    reason.unwrap_or_else(|| "Contraseña incorrecta".to_string()),
+                ));
+            }
+            _ => {
+                return Err(ViewerErr::Transient(
+                    "Respuesta de autenticación inválida".to_string(),
+                ))
+            }
         }
     }
 
@@ -632,6 +656,10 @@ async fn run_viewer_once(
                     is_service,
                 } => {
                     *host_privileges.lock().unwrap() = (is_elevated, is_service);
+                    ctx.request_repaint();
+                }
+                SessionMessage::SecureDesktop { active } => {
+                    secure_desktop.store(active, Ordering::Relaxed);
                     ctx.request_repaint();
                 }
                 SessionMessage::AudioFrame {

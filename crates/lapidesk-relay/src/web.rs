@@ -175,21 +175,34 @@ async fn handle_websocket(
         return;
     }
 
-    match enc.recv::<SessionMessage>().await {
-        Ok(SessionMessage::AuthResult { accepted: true, .. }) => {}
-        Ok(SessionMessage::AuthResult {
-            accepted: false,
-            reason,
-        }) => {
-            state.lock().await.record_failure(peer.ip());
-            let _ = ws_tx
-                .send(Message::Text(
-                    serde_json::json!({"type":"error","message": reason.unwrap_or_else(|| "Contraseña incorrecta".to_string())}).to_string(),
-                ))
-                .await;
-            return;
+    loop {
+        match enc.recv::<SessionMessage>().await {
+            Ok(SessionMessage::AuthPending { host_name: pending }) => {
+                let _ = ws_tx
+                    .send(Message::Text(
+                        serde_json::json!({
+                            "type": "waiting_approval",
+                            "host_name": pending
+                        })
+                        .to_string(),
+                    ))
+                    .await;
+            }
+            Ok(SessionMessage::AuthResult { accepted: true, .. }) => break,
+            Ok(SessionMessage::AuthResult {
+                accepted: false,
+                reason,
+            }) => {
+                state.lock().await.record_failure(peer.ip());
+                let _ = ws_tx
+                    .send(Message::Text(
+                        serde_json::json!({"type":"error","message": reason.unwrap_or_else(|| "Contraseña incorrecta".to_string())}).to_string(),
+                    ))
+                    .await;
+                return;
+            }
+            _ => return,
         }
-        _ => return,
     }
 
     info!("[{}] Visor Web conectado al host {} ({})", peer, code, host_name);
@@ -258,6 +271,12 @@ async fn handle_websocket(
                 }
                 SessionMessage::ChatMessage { sender, text } => {
                     let txt = serde_json::json!({"type": "chat", "sender": sender, "text": text}).to_string();
+                    if ws_tx.send(Message::Text(txt)).await.is_err() {
+                        return;
+                    }
+                }
+                SessionMessage::SecureDesktop { active } => {
+                    let txt = serde_json::json!({"type": "secure_desktop", "active": active}).to_string();
                     if ws_tx.send(Message::Text(txt)).await.is_err() {
                         return;
                     }

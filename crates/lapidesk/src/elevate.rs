@@ -101,6 +101,23 @@ pub fn sync_thread_to_input_desktop() {
     }
 }
 
+/// Returns `true` when Windows is currently showing a UAC prompt / Secure Desktop that this
+/// process cannot access (i.e. `OpenInputDesktop` is denied because we are not `LocalSystem`).
+pub fn is_secure_desktop_blocked() -> bool {
+    if is_running_as_system() {
+        return false;
+    }
+    unsafe {
+        match OpenInputDesktop(Default::default(), false, DESKTOP_ACCESS_FLAGS(0x0001)) {
+            Ok(hdesk) if !hdesk.is_invalid() => {
+                let _ = CloseDesktop(hdesk);
+                false
+            }
+            _ => true,
+        }
+    }
+}
+
 /// Relaunches `lapidesk.exe` with Administrator privileges via a UAC prompt.
 pub fn restart_as_admin(extra_args: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

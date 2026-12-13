@@ -210,6 +210,18 @@ async fn handle_connection(
         RelayRequest::Ping => {
             let _ = write_relay_msg(&mut stream, &RelayResponse::Pong).await;
         }
+        RelayRequest::QueryOnline { codes } => {
+            let online_codes = {
+                let st = state.lock().await;
+                codes
+                    .into_iter()
+                    .take(32)
+                    .map(|c| normalize_code(&c))
+                    .filter(|c| st.hosts.contains_key(c))
+                    .collect()
+            };
+            let _ = write_relay_msg(&mut stream, &RelayResponse::OnlineStatus { online_codes }).await;
+        }
     }
 }
 
@@ -252,6 +264,26 @@ async fn handle_host_control(
                 match read_res {
                     Ok(Ok(RelayRequest::Ping)) => {
                         if write_relay_msg(&mut stream, &RelayResponse::Pong).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Ok(RelayRequest::QueryOnline { codes })) => {
+                        let online_codes = {
+                            let st = state.lock().await;
+                            codes
+                                .into_iter()
+                                .take(32)
+                                .map(|c| normalize_code(&c))
+                                .filter(|c| st.hosts.contains_key(c))
+                                .collect()
+                        };
+                        if write_relay_msg(
+                            &mut stream,
+                            &RelayResponse::OnlineStatus { online_codes },
+                        )
+                        .await
+                        .is_err()
+                        {
                             break;
                         }
                     }

@@ -26,6 +26,10 @@ pub enum RelayRequest {
     },
     /// Keepalive ping on the Host control connection.
     Ping,
+    /// Query which host codes from the list are currently online on the relay.
+    QueryOnline {
+        codes: Vec<String>,
+    },
 }
 
 /// Messages sent from the Relay Server to a client.
@@ -43,6 +47,10 @@ pub enum RelayResponse {
     SessionReady,
     /// Keepalive pong.
     Pong,
+    /// Subset of queried codes that are currently online.
+    OnlineStatus {
+        online_codes: Vec<String>,
+    },
     /// Human-readable error message.
     Error(String),
 }
@@ -102,6 +110,10 @@ pub enum SessionMessage {
         viewer_id: String,
         viewer_name: String,
     },
+    /// Sent by Host while waiting for the remote user to approve a first-time connection.
+    AuthPending {
+        host_name: String,
+    },
     AuthResult {
         accepted: bool,
         reason: Option<String>,
@@ -149,6 +161,10 @@ pub enum SessionMessage {
     HostPrivileges {
         is_elevated: bool,
         is_service: bool,
+    },
+    /// Notifies the viewer when the host enters or leaves Windows UAC / Secure Desktop.
+    SecureDesktop {
+        active: bool,
     },
     SendCtrlAltDel,
 

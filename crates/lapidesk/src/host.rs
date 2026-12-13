@@ -10,6 +10,7 @@ use lapidesk_protocol::{
     Role, SessionMessage, PROTOCOL_VERSION,
 };
 use rand::RngCore;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -60,6 +61,8 @@ pub struct HostShared {
     pub clipboard_sync: AtomicBool,
     pub host_mic_enabled: AtomicBool,
     pub last_event: Mutex<Option<String>>,
+    pub watch_peers: Mutex<Vec<String>>,
+    pub online_peers: Mutex<HashSet<String>>,
     pub transfers: TransferList,
 }
 
@@ -84,8 +87,18 @@ impl HostShared {
             clipboard_sync: AtomicBool::new(clipboard_sync),
             host_mic_enabled: AtomicBool::new(false),
             last_event: Mutex::new(None),
+            watch_peers: Mutex::new(Vec::new()),
+            online_peers: Mutex::new(HashSet::new()),
             transfers,
         }
+    }
+
+    pub fn set_watch_peers(&self, codes: Vec<String>) {
+        *self.watch_peers.lock().unwrap() = codes;
+    }
+
+    pub fn is_peer_online(&self, code: &str) -> bool {
+        self.online_peers.lock().unwrap().contains(code)
     }
 
     pub fn send_chat(&self, text: String) {
@@ -229,6 +242,10 @@ async fn run_host_control(
         RelayResponse::HostRegistered { .. } => {
             shared.set_state(HostState::Online, ctx);
             info!("Host registrado en relay {}", relay_addr);
+            let codes = shared.watch_peers.lock().unwrap().clone();
+            if !codes.is_empty() {
+                let _ = write_relay_msg(&mut stream, &RelayRequest::QueryOnline { codes }).await;
+            }
         }
         RelayResponse::Error(msg) => return Err(msg),
         other => return Err(format!("Respuesta inesperada del relay: {:?}", other)),
@@ -236,6 +253,8 @@ async fn run_host_control(
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
     ping_interval.tick().await;
+    let mut presence_interval = tokio::time::interval(Duration::from_secs(8));
+    presence_interval.tick().await;
 
     loop {
         if stop_flag.load(Ordering::SeqCst) {
@@ -246,6 +265,14 @@ async fn run_host_control(
             _ = ping_interval.tick() => {
                 if write_relay_msg(&mut stream, &RelayRequest::Ping).await.is_err() {
                     return Err("Se perdió la conexión con el relay".to_string());
+                }
+            }
+            _ = presence_interval.tick() => {
+                let codes = shared.watch_peers.lock().unwrap().clone();
+                if !codes.is_empty() {
+                    if write_relay_msg(&mut stream, &RelayRequest::QueryOnline { codes }).await.is_err() {
+                        return Err("Se perdió la conexión con el relay".to_string());
+                    }
                 }
             }
             msg_res = read_relay_msg::<_, RelayResponse>(&mut stream) => {
@@ -260,6 +287,10 @@ async fn run_host_control(
                             }
                             shared_c.set_state(HostState::Online, &ctx_c);
                         });
+                    }
+                    Ok(RelayResponse::OnlineStatus { online_codes }) => {
+                        *shared.online_peers.lock().unwrap() = online_codes.into_iter().collect();
+                        ctx.request_repaint();
                     }
                     Ok(RelayResponse::Pong) => {}
                     Ok(RelayResponse::Error(e)) => return Err(e),
@@ -303,7 +334,7 @@ async fn handle_host_session(
 
     enc.send(&SessionMessage::AuthChallenge {
         nonce,
-        host_name,
+        host_name: host_name.clone(),
         screen_width: sw,
         screen_height: sh,
     })
@@ -342,6 +373,12 @@ async fn handle_host_session(
             .any(|v| v == &viewer_id);
 
     if shared.require_approval.load(Ordering::Relaxed) && !already_trusted {
+        let _ = enc
+            .send(&SessionMessage::AuthPending {
+                host_name: host_name.clone(),
+            })
+            .await;
+
         let (tx_dec, rx_dec) = oneshot::channel();
         let display_name = if viewer_name.trim().is_empty() {
             "Equipo remoto".to_string()
@@ -482,6 +519,7 @@ async fn handle_host_session(
     let tx_cap = out_tx.clone();
     let capture_task = tokio::task::spawn_blocking(move || {
         let mut capturer = ScreenCapturer::new();
+        let mut was_secure_desktop = false;
         while alive_cap.load(Ordering::SeqCst) {
             let start = std::time::Instant::now();
             let q = q_cap.load(Ordering::Relaxed);
@@ -489,22 +527,43 @@ async fn handle_host_session(
             let force = kf_cap.swap(false, Ordering::SeqCst);
             let (rx, ry, rw, rh) = *reg_cap.lock().unwrap();
 
-            if let Ok((w, h, full_frame, tiles)) =
-                capturer.capture_region_tiles(rx, ry, rw, rh, q, force)
-            {
-                if !tiles.is_empty() {
-                    let msg = SessionMessage::VideoFrame {
-                        width: w,
-                        height: h,
-                        full_frame,
-                        tiles,
-                    };
-                    if full_frame {
-                        if tx_cap.blocking_send(msg).is_err() {
-                            break;
+            let secure_blocked = elevate::is_secure_desktop_blocked();
+            if secure_blocked {
+                if !was_secure_desktop {
+                    was_secure_desktop = true;
+                    let _ = tx_cap.blocking_send(SessionMessage::SecureDesktop { active: true });
+                }
+            } else {
+                let force_now = force || was_secure_desktop;
+                match capturer.capture_region_tiles(rx, ry, rw, rh, q, force_now) {
+                    Ok((w, h, full_frame, tiles)) => {
+                        if was_secure_desktop {
+                            was_secure_desktop = false;
+                            let _ = tx_cap
+                                .blocking_send(SessionMessage::SecureDesktop { active: false });
                         }
-                    } else {
-                        let _ = tx_cap.try_send(msg);
+                        if !tiles.is_empty() {
+                            let msg = SessionMessage::VideoFrame {
+                                width: w,
+                                height: h,
+                                full_frame,
+                                tiles,
+                            };
+                            if full_frame {
+                                if tx_cap.blocking_send(msg).is_err() {
+                                    break;
+                                }
+                            } else {
+                                let _ = tx_cap.try_send(msg);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if !was_secure_desktop {
+                            was_secure_desktop = true;
+                            let _ = tx_cap
+                                .blocking_send(SessionMessage::SecureDesktop { active: true });
+                        }
                     }
                 }
             }
