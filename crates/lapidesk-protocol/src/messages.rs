@@ -47,12 +47,13 @@ pub enum RelayResponse {
     SessionReady,
     /// Keepalive pong.
     Pong,
+    /// Human-readable error message.
+    Error(String),
+    // --- Appended variants (always add new variants at the end for bincode compatibility) ---
     /// Subset of queried codes that are currently online.
     OnlineStatus {
         online_codes: Vec<String>,
     },
-    /// Human-readable error message.
-    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,10 +111,6 @@ pub enum SessionMessage {
         viewer_id: String,
         viewer_name: String,
     },
-    /// Sent by Host while waiting for the remote user to approve a first-time connection.
-    AuthPending {
-        host_name: String,
-    },
     AuthResult {
         accepted: bool,
         reason: Option<String>,
@@ -161,10 +158,6 @@ pub enum SessionMessage {
     HostPrivileges {
         is_elevated: bool,
         is_service: bool,
-    },
-    /// Notifies the viewer when the host enters or leaves Windows UAC / Secure Desktop.
-    SecureDesktop {
-        active: bool,
     },
     SendCtrlAltDel,
 
@@ -241,4 +234,14 @@ pub enum SessionMessage {
         timestamp_ms: u64,
     },
     Disconnect,
+
+    // --- Appended variants (ALWAYS add new variants at the end for bincode compatibility) ---
+    /// Sent by Host while waiting for the remote user to approve a first-time connection.
+    AuthPending {
+        host_name: String,
+    },
+    /// Notifies the viewer when the host enters or leaves Windows UAC / Secure Desktop.
+    SecureDesktop {
+        active: bool,
+    },
 }
