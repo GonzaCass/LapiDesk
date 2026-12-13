@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowExtWindows;
 use tao::window::{Fullscreen, Icon, WindowBuilder};
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
@@ -110,6 +111,7 @@ fn main() {
         wb = wb.with_window_icon(Some(icon));
     }
     let window = Arc::new(wb.build(&event_loop).expect("No se pudo crear la ventana"));
+    keyhook::set_main_hwnd(window.hwnd());
 
     let (state_tx, _) = broadcast::channel::<()>(64);
     let (win_tx, win_rx) = std::sync::mpsc::channel::<WindowCmd>();

@@ -819,9 +819,20 @@
     return ev.keyCode || 0;
   }
 
-  canvas.addEventListener('keydown', (ev) => {
+  function shouldForwardKeyboard() {
     const id = curTabId();
-    if (!id) return;
+    if (!id) return false;
+    const el = document.activeElement;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
+      return false;
+    }
+    if (document.querySelector('dialog[open]')) return false;
+    return true;
+  }
+
+  window.addEventListener('keydown', (ev) => {
+    if (!shouldForwardKeyboard()) return;
+    const id = curTabId();
     ev.preventDefault();
     const isText = ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
     if (isText) {
@@ -832,9 +843,9 @@
     if (vk) send({ cmd: 'viewer_key', tab_id: id, vk, pressed: true });
   });
 
-  canvas.addEventListener('keyup', (ev) => {
+  window.addEventListener('keyup', (ev) => {
+    if (!shouldForwardKeyboard()) return;
     const id = curTabId();
-    if (!id) return;
     ev.preventDefault();
     const isText = ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
     if (isText) return;

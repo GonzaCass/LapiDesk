@@ -1988,7 +1988,7 @@ dependencies = [
 
 [[package]]
 name = "lapidesk"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "base64",
@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "lapidesk-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bincode",
  "blake3",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "lapidesk-relay"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures-util",
  "lapidesk-protocol",

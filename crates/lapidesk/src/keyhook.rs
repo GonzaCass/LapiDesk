@@ -1,27 +1,43 @@
 use lapidesk_protocol::SessionMessage;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
-use windows::Win32::Foundation::{HMODULE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK,
-    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetAncestor, GetForegroundWindow, GetMessageW,
+    GetWindowThreadProcessId, IsChild, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, GA_ROOT, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN,
+    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 static CAPTURE_ENABLED: AtomicBool = AtomicBool::new(false);
 static WIN_HELD: AtomicBool = AtomicBool::new(false);
 static OUR_PID: AtomicU32 = AtomicU32::new(0);
+static OUR_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOOK_TX: Mutex<Option<mpsc::Sender<SessionMessage>>> = Mutex::new(None);
+
+pub fn set_main_hwnd(hwnd: isize) {
+    OUR_HWND.store(hwnd, Ordering::Relaxed);
+    OUR_PID.store(unsafe { GetCurrentProcessId() }, Ordering::Relaxed);
+}
 
 fn is_lapidesk_foreground() -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
             return false;
+        }
+        let our_raw = OUR_HWND.load(Ordering::Relaxed);
+        if our_raw != 0 {
+            let our_hwnd = HWND(our_raw as *mut _);
+            if hwnd == our_hwnd
+                || GetAncestor(hwnd, GA_ROOT) == our_hwnd
+                || IsChild(our_hwnd, hwnd).as_bool()
+            {
+                return true;
+            }
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -98,6 +114,7 @@ fn send_vk(vk: u16, pressed: bool) {
 /// Unhooks cleanly when dropped.
 pub struct OsKeyHook {
     thread_id: Arc<AtomicU32>,
+    tx: mpsc::Sender<SessionMessage>,
 }
 
 impl OsKeyHook {
@@ -105,7 +122,7 @@ impl OsKeyHook {
         OUR_PID.store(unsafe { GetCurrentProcessId() }, Ordering::Relaxed);
         CAPTURE_ENABLED.store(initial_enabled, Ordering::Relaxed);
         WIN_HELD.store(false, Ordering::Relaxed);
-        *HOOK_TX.lock().unwrap() = Some(tx);
+        *HOOK_TX.lock().unwrap() = Some(tx.clone());
 
         let thread_id = Arc::new(AtomicU32::new(0));
         let tid_c = Arc::clone(&thread_id);
@@ -129,10 +146,13 @@ impl OsKeyHook {
             let _ = UnhookWindowsHookEx(hook);
         });
 
-        Self { thread_id }
+        Self { thread_id, tx }
     }
 
     pub fn set_enabled(&self, enabled: bool) {
+        if enabled {
+            *HOOK_TX.lock().unwrap() = Some(self.tx.clone());
+        }
         CAPTURE_ENABLED.store(enabled, Ordering::Relaxed);
         if !enabled && WIN_HELD.swap(false, Ordering::Relaxed) {
             send_vk(0x5B, false);
