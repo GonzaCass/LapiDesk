@@ -5,12 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LapiDesk</title>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/lapi-kit.css" />
+  <script src="/window-chrome.js" defer></script>
 </head>
 <body>
+  <div class="resize-edges" aria-hidden="true"><i data-edge="n"></i><i data-edge="s"></i><i data-edge="e"></i><i data-edge="w"></i><i data-edge="ne"></i><i data-edge="nw"></i><i data-edge="se"></i><i data-edge="sw"></i></div>
   <div class="app-shell" id="appShell">
     <!-- Fixed Left Sidebar (248px) -->
     <aside class="sidebar" id="sidebar">
-      <div class="brand">
+      <div class="brand" data-drag>
         <div class="icon-box brand-icon">
           <img src="/icon.png" alt="LapiDesk" />
         </div>
@@ -91,6 +94,11 @@
             <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
             <svg id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           </button>
+  <div class="win-controls" role="group" aria-label="Controles de ventana">
+          <button class="win-btn" data-win="min" aria-label="Minimizar" title="Minimizar"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
+          <button class="win-btn" data-win="max" aria-label="Maximizar" title="Maximizar"><svg viewBox="0 0 16 16" aria-hidden="true"><rect class="win-max" x="3.5" y="3.5" width="9" height="9" rx="1.5"/><path class="win-restore" d="M5.5 5.5V4.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1M3.5 6.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1z"/></svg></button>
+          <button class="win-btn close" data-win="close" aria-label="Cerrar" title="Cerrar"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        </div>
         </div>
       </header>
 

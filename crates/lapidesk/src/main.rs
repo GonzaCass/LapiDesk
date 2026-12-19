@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::platform::windows::WindowExtWindows;
-use tao::window::{Fullscreen, Icon, WindowBuilder};
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Fullscreen, Icon, ResizeDirection, WindowBuilder};
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 use tray::{AppTray, TrayAction};
@@ -44,6 +44,17 @@ enum UserEvent {
     ToggleFullscreen,
     CopyQuickLink,
     Quit,
+    Window(String),
+}
+
+fn set_round_corners(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+    // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Windows 11)
+    let val: i32 = 2;
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as _), DWMWINDOWATTRIBUTE(33), &val as *const i32 as *const _, std::mem::size_of::<i32>() as u32);
+    }
 }
 
 fn main() {
@@ -106,12 +117,15 @@ fn main() {
     let mut wb = WindowBuilder::new()
         .with_title("LapiDesk")
         .with_inner_size(LogicalSize::new(1120.0, 740.0))
-        .with_min_inner_size(LogicalSize::new(860.0, 600.0));
+        .with_min_inner_size(LogicalSize::new(860.0, 600.0))
+        .with_decorations(false)
+        .with_undecorated_shadow(true);
     if let Some(icon) = load_tao_icon() {
         wb = wb.with_window_icon(Some(icon));
     }
     let window = Arc::new(wb.build(&event_loop).expect("No se pudo crear la ventana"));
     keyhook::set_main_hwnd(window.hwnd());
+    set_round_corners(window.hwnd() as isize);
 
     let (state_tx, _) = broadcast::channel::<()>(64);
     let (win_tx, win_rx) = std::sync::mpsc::channel::<WindowCmd>();
@@ -139,9 +153,15 @@ fn main() {
     // Native WebView2 via wry with real Windows file Drag & Drop support
     let core_dd = Arc::clone(&core);
     let win_dd = Arc::clone(&window);
+    let win_proxy = proxy.clone();
     let _webview = WebViewBuilder::new()
         .with_url(&url)
         .with_devtools(cfg!(debug_assertions))
+        .with_ipc_handler(move |req| {
+            if let Some(cmd) = req.body().strip_prefix("win:") {
+                let _ = win_proxy.send_event(UserEvent::Window(cmd.to_string()));
+            }
+        })
         .with_drag_drop_handler(move |ev| {
             if let DragDropEvent::Drop { paths, position } = ev {
                 let w = win_dd.inner_size().width.max(1) as f32;
@@ -189,6 +209,36 @@ fn main() {
         }
 
         match event {
+            Event::UserEvent(UserEvent::Window(cmd)) => {
+                let dir = |d| { let _ = win_ev.drag_resize_window(d); };
+                match cmd.as_str() {
+                    "drag" => { let _ = win_ev.drag_window(); }
+                    "min" => win_ev.set_minimized(true),
+                    "max" => win_ev.set_maximized(!win_ev.is_maximized()),
+                    "close" => {
+                        if has_tray {
+                            win_ev.set_visible(false);
+                        } else {
+                            core_ev.lock().unwrap().shutdown();
+                            *control_flow = ControlFlow::Exit;
+                            std::process::exit(0);
+                        }
+                    }
+                    "n" => dir(ResizeDirection::North),
+                    "s" => dir(ResizeDirection::South),
+                    "e" => dir(ResizeDirection::East),
+                    "w" => dir(ResizeDirection::West),
+                    "ne" => dir(ResizeDirection::NorthEast),
+                    "nw" => dir(ResizeDirection::NorthWest),
+                    "se" => dir(ResizeDirection::SouthEast),
+                    "sw" => dir(ResizeDirection::SouthWest),
+                    _ => {}
+                }
+            }
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                let js = format!("window.__lapiWin && window.__lapiWin({});", win_ev.is_maximized());
+                let _ = _webview.evaluate_script(&js);
+            }
             Event::UserEvent(UserEvent::BringToFront) => {
                 win_ev.set_visible(true);
                 win_ev.set_minimized(false);

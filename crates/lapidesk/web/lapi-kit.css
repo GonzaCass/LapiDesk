@@ -1,0 +1,84 @@
+:root {
+  --k-bg: oklch(0.145 0 0); --k-rail: oklch(0.17 0 0); --k-surface: oklch(0.195 0 0); --k-raised: oklch(0.235 0 0); --k-hover: oklch(0.26 0 0);
+  --k-text: oklch(0.985 0 0); --k-muted: oklch(0.72 0 0); --k-subtle: oklch(0.56 0 0);
+  --k-line: oklch(1 0 0 / 0.085); --k-line-strong: oklch(1 0 0 / 0.14);
+  --k-primary: oklch(0.606 0.25 292.7); --k-primary-hover: oklch(0.66 0.23 292.7); --k-on-primary: oklch(0.985 0.01 293);
+  --k-accent: oklch(0.80 0.11 293); --k-accent-bg: oklch(0.606 0.25 292.7 / 0.12); --k-accent-border: oklch(0.606 0.25 292.7 / 0.34);
+  --k-positive: oklch(0.80 0.15 160); --k-warning: oklch(0.85 0.15 85); --k-negative: oklch(0.72 0.17 20);
+  --k-focus: oklch(0.606 0.25 292.7 / 0.6); --k-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --k-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --k-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+[data-theme="light"] {
+  --k-bg: oklch(0.985 0 0); --k-rail: oklch(0.975 0 0); --k-surface: oklch(1 0 0); --k-raised: oklch(0.97 0 0); --k-hover: oklch(0.955 0 0);
+  --k-text: oklch(0.145 0 0); --k-muted: oklch(0.45 0 0); --k-subtle: oklch(0.556 0 0);
+  --k-line: oklch(0.922 0 0); --k-line-strong: oklch(0.87 0 0);
+  --k-primary: oklch(0.541 0.281 293); --k-primary-hover: oklch(0.49 0.26 293); --k-on-primary: oklch(1 0 0);
+  --k-accent: oklch(0.49 0.24 293); --k-accent-bg: oklch(0.541 0.281 293 / 0.08); --k-accent-border: oklch(0.541 0.281 293 / 0.28);
+  --k-focus: oklch(0.541 0.281 293 / 0.5);
+}
+/* ---------- Lapi Kit: ventana sin bordes (común a todos los LapiProgramas) ---------- */
+.win-controls { display: flex; align-items: center; gap: 2px; margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--k-line); align-self: center; }
+.win-btn { display: grid; place-items: center; inline-size: 34px; block-size: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--k-muted); cursor: default; transition: background .15s var(--k-ease), color .15s var(--k-ease); }
+.win-btn svg { inline-size: 15px; block-size: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.win-btn:hover { background: var(--k-hover); color: var(--k-text); }
+.win-btn.close:hover { background: oklch(0.577 0.245 27.3); color: #fff; }
+.win-btn .win-restore { display: none; }
+.is-maximized .win-btn .win-max { display: none; }
+.is-maximized .win-btn .win-restore { display: inline; }
+.resize-edges i { position: fixed; z-index: 10000; }
+.resize-edges [data-edge="n"]  { inset: 0 8px auto 8px; height: 4px; cursor: n-resize; }
+.resize-edges [data-edge="s"]  { inset: auto 8px 0 8px; height: 4px; cursor: s-resize; }
+.resize-edges [data-edge="e"]  { inset: 8px 0 8px auto; width: 4px; cursor: e-resize; }
+.resize-edges [data-edge="w"]  { inset: 8px auto 8px 0; width: 4px; cursor: w-resize; }
+.resize-edges [data-edge="ne"] { inset: 0 0 auto auto; width: 8px; height: 8px; cursor: ne-resize; }
+.resize-edges [data-edge="nw"] { inset: 0 auto auto 0; width: 8px; height: 8px; cursor: nw-resize; }
+.resize-edges [data-edge="se"] { inset: auto 0 0 auto; width: 8px; height: 8px; cursor: se-resize; }
+.resize-edges [data-edge="sw"] { inset: auto auto 0 0; width: 8px; height: 8px; cursor: sw-resize; }
+.is-maximized .resize-edges { display: none; }
+@keyframes k-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+/* LapiDesk — capa visual Lapi Kit (se carga después de styles.css) */
+:root, [data-theme="light"] {
+  --bg-root: var(--k-bg); --bg-sidebar: var(--k-rail); --bg-surface: var(--k-surface); --bg-surface-hover: var(--k-hover);
+  --bg-input: var(--k-rail); --bg-glass: color-mix(in oklab, var(--k-bg) 86%, transparent);
+  --border: var(--k-line); --border-strong: var(--k-line-strong); --inset-glow: 0 0 #0000;
+  --text-primary: var(--k-text); --text-secondary: var(--k-muted); --text-muted: var(--k-subtle);
+  --accent: var(--k-primary); --accent-bg: var(--k-accent-bg); --accent-border: var(--k-accent-border);
+  --cyan: var(--k-accent); --cyan-bg: var(--k-accent-bg); --ease: var(--k-ease);
+}
+html, body { font-family: var(--k-font); }
+h1, h2, h3, .brand-name, .card-title, .kpi-value { font-family: var(--k-display); }
+::selection { background: var(--k-accent-bg); }
+:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--k-focus); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: color-mix(in oklab, var(--k-text) 16%, transparent); border: 3px solid transparent; background-clip: padding-box; border-radius: 99px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+.sidebar { background: var(--k-rail); }
+.brand-name { font-size: 15px; font-weight: 650; letter-spacing: -.02em; }
+.nav-label { color: var(--k-subtle); font-weight: 600; letter-spacing: .03em; }
+.nav-item { border-radius: 8px; transition: background .15s var(--k-ease), color .15s var(--k-ease); }
+.nav-item.active { background: var(--k-accent-bg); border-color: transparent; box-shadow: none; }
+.nav-item.active .nav-ico { color: var(--k-accent); }
+.topbar { padding: 0 8px 0 24px; background: var(--k-bg); backdrop-filter: none; }
+.crumb-root { color: var(--k-subtle); }
+.crumb-cur { font-weight: 600; }
+
+.card, .kpi-card, .recent-card, .host-mini-card, .session-live-card, .overlay-card { border-radius: 12px; box-shadow: none; background: var(--k-surface); }
+.kpi-ico-cyan, .kpi-ico-green, .kpi-ico-violet, .icon-box { background: var(--k-raised); color: var(--k-accent); }
+.btn { border-radius: 8px; font-weight: 560; transition: background .15s var(--k-ease), border-color .15s var(--k-ease), filter .15s var(--k-ease); }
+.btn-primary { background: var(--k-primary); color: var(--k-on-primary); box-shadow: none; }
+.btn-primary:hover { filter: none; transform: none; background: var(--k-primary-hover); }
+.btn-secondary, .btn-ghost { background: transparent; border-color: var(--k-line-strong); color: var(--k-text); box-shadow: none; }
+.btn-secondary:hover, .btn-ghost:hover { background: var(--k-hover); transform: none; }
+.btn:active { transform: scale(.98); }
+.input, .input-sm { background: var(--k-rail); border-color: var(--k-line-strong); border-radius: 8px; }
+.input:focus, .input-sm:focus { border-color: var(--k-accent-border); box-shadow: 0 0 0 3px var(--k-accent-bg); outline: none; }
+.segmented, .segmented-sm { background: var(--k-surface); border-color: var(--k-line); border-radius: 10px; }
+.pill { border-radius: 6px; }
+.pill-cyan, .pill-violet, .badge-violet { background: var(--k-accent-bg); color: var(--k-accent); border-color: var(--k-accent-border); }
+.id-display { font-family: var(--k-display); letter-spacing: .04em; }
+.toast-item { border-radius: 10px; background: var(--k-surface); border: 1px solid var(--k-line-strong); box-shadow: 0 8px 24px oklch(0 0 0 / .3); }
+.dropdown-menu { border-radius: 10px; background: var(--k-surface); border-color: var(--k-line-strong); }
+
