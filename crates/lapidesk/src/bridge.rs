@@ -29,7 +29,7 @@ use tokio::sync::{broadcast, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(RustEmbed)]
-#[folder = "web/"]
+#[folder = "ui/"]
 struct WebAssets;
 
 pub struct ViewerTab {

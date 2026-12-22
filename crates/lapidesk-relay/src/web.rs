@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
-const WEB_HTML: &str = include_str!("web_ui.html");
+const WEB_HTML: &str = include_str!("../ui/index.html");
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

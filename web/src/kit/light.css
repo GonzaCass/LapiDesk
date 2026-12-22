@@ -1,0 +1,25 @@
+/* Tema claro del Lapi Kit, para las apps que dejan elegir. */
+@layer theme {
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --color-bg: oklch(0.975 0 0);
+    --color-rail: oklch(0.955 0 0);
+    --color-surface: oklch(1 0 0);
+    --color-raised: oklch(0.945 0 0);
+    --color-hover: oklch(0.92 0 0);
+    --color-fg: oklch(0.2 0 0);
+    --color-muted: oklch(0.45 0 0);
+    --color-subtle: oklch(0.54 0 0);
+    --color-line: oklch(0 0 0 / 0.1);
+    --color-line-strong: oklch(0 0 0 / 0.18);
+    --color-primary: oklch(0.55 0.25 292.7);
+    --color-primary-hover: oklch(0.49 0.25 292.7);
+    --color-accent: oklch(0.49 0.22 293);
+    --color-ok: oklch(0.5 0.13 160);
+    --color-warn: oklch(0.52 0.12 75);
+    --color-bad: oklch(0.52 0.2 22);
+  }
+}
+@layer base {
+  :root[data-theme="light"] ::-webkit-scrollbar-thumb { background-color: oklch(0 0 0 / 0.2); }
+}

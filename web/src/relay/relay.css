@@ -1,0 +1,5 @@
+@import "tailwindcss" source(none);
+@import "../kit/theme.css";
+@source "./";
+@source "../kit";
+@layer base { html, body, #root { height: 100dvh; } }

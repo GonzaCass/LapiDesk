@@ -13,14 +13,18 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-hub.png" alt="LapiDesk Hub" width="440" />
+  <img src="docs/screenshot-hub.png" alt="Sharing this PC in LapiDesk" width="820" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-connect.png" alt="Connecting to another PC" width="820" />
 </p>
 
 ---
 
 ## Features
 
-- **Single portable Windows executable (`lapidesk.exe`)**: acts as both Host and Viewer in a compact dark hub UI (DirectX 12 via `wgpu`), with zero installers or external DLLs.
+- **Single portable Windows executable (`lapidesk.exe`)**: acts as both Host and Viewer with dark and light themes (React + Tailwind on WebView2, included in Windows 11), with zero installers.
 - **GPU Screen Capture (DXGI Desktop Duplication)**: low-CPU hardware capture with automatic 4K→1080p downscaling, dirty-tile delta compression, and automatic GDI fallback.
 - **Multi-Tab Sessions**: open multiple remote PCs side by side in browser-style tabs (`Home`, active sessions, `+` new connection) without closing existing sessions.
 - **End-to-End Encrypted**: ephemeral **X25519** key exchange + **ChaCha20-Poly1305** authenticated encryption + **BLAKE3** password proof + automatic password rotation on disconnect.
@@ -48,6 +52,8 @@ cargo build --release -p lapidesk-relay
 ./target/release/lapidesk-relay --bind 0.0.0.0:7878
 ```
 
+The interface is built with React and Tailwind in `web/`. Its output is committed in `crates/lapidesk/ui` and `crates/lapidesk-relay/ui`, so you only need Node to change it: run `npm install` and `npm run build` inside `web/`, then `cargo build`.
+
 Then set your relay domain in **LapiDesk → Settings → Relay Server** (e.g. `relay.yourdomain.com`).
 
 > **Note:** If you put `lapidesk-relay` behind a TLS TCP proxy (like Traefik `HostSNI`), restrict ALPN to `http/1.1` so both Web Viewer browsers and native binary clients share port `443` seamlessly.
@@ -73,7 +79,7 @@ cargo build --release -p lapidesk-relay
 
 - `crates/lapidesk-protocol`: binary framing, TLS/SNI transport (`rustls`), X25519 + ChaCha20-Poly1305 E2E encryption, and session messages.
 - `crates/lapidesk-relay`: async Tokio relay server with online presence, built-in HTTP/WebSocket Web Viewer, and per-IP brute-force rate limiting.
-- `crates/lapidesk`: Windows native GUI (`eframe`/`egui` + DirectX 12), DXGI/GDI dirty-tile capture, `SendInput`, OS key hook, clipboard/file sync, WASAPI audio, system tray, auto-updater, and Windows Service support.
+- `crates/lapidesk`: Windows app (`tao` + `wry` WebView2 window), DXGI/GDI dirty-tile capture, `SendInput`, OS key hook, clipboard/file sync, WASAPI audio, system tray, auto-updater, and Windows Service support.
 
 ## License
 

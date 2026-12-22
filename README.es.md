@@ -13,14 +13,18 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-hub.png" alt="Interfaz de LapiDesk" width="440" />
+  <img src="docs/screenshot-hub.png" alt="Compartir esta PC con LapiDesk" width="820" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-connect.png" alt="Conectarse a otra PC" width="820" />
 </p>
 
 ---
 
 ## Características
 
-- **Un solo ejecutable portable para Windows (`lapidesk.exe`)**: funciona como Host y Viewer en una interfaz oscura compacta (DirectX 12 vía `wgpu`), sin instaladores ni DLLs externas.
+- **Un solo ejecutable portable para Windows (`lapidesk.exe`)**: funciona como Host y Viewer con tema oscuro y claro (React + Tailwind sobre WebView2, incluido en Windows 11), sin instaladores.
 - **Captura por GPU (DXGI Desktop Duplication)**: captura acelerada por hardware con bajísimo uso de CPU, reescalado automático 4K→1080p, compresión diferencial por bloques y respaldo automático por GDI.
 - **Interfaz con pestañas multi-sesión**: abrí varias PCs remotas en paralelo como pestañas de navegador (`Inicio`, sesiones activas y `+` para nuevas conexiones) sin cerrar las actuales.
 - **Cifrado de extremo a extremo (E2E)**: intercambio efímero **X25519** + cifrado autenticado **ChaCha20-Poly1305** + prueba de contraseña **BLAKE3** + rotación automática de clave al desconectar.
@@ -48,6 +52,8 @@ cargo build --release -p lapidesk-relay
 ./target/release/lapidesk-relay --bind 0.0.0.0:7878
 ```
 
+La interfaz está hecha con React y Tailwind en `web/`. El resultado ya viene en `crates/lapidesk/ui` y `crates/lapidesk-relay/ui`, así que Node solo hace falta para cambiarla: `npm install` y `npm run build` dentro de `web/`, y después `cargo build`.
+
 Luego configurá tu dominio en **LapiDesk → Ajustes → Servidor Relay** (por ejemplo `relay.tudominio.com`).
 
 > **Nota:** Si usás un proxy TCP TLS (como Traefik con `HostSNI`), restringí ALPN a `http/1.1` para que tanto navegadores (Visor Web) como clientes nativos compartan el puerto `443` sin conflictos.
@@ -73,7 +79,7 @@ cargo build --release -p lapidesk-relay
 
 - `crates/lapidesk-protocol`: framing binario, transporte TLS/SNI (`rustls`), cifrado E2E X25519 + ChaCha20-Poly1305 y mensajes de sesión.
 - `crates/lapidesk-relay`: servidor relay asíncrono con Tokio, presencia online, Visor Web HTTP/WebSocket integrado y límite de intentos por IP.
-- `crates/lapidesk`: interfaz nativa Windows (`eframe`/`egui` + DirectX 12), captura DXGI/GDI por bloques, `SendInput`, hook de teclas OS, sincronización de portapapeles/archivos, audio WASAPI, bandeja del sistema, actualizador automático y soporte de Servicio de Windows.
+- `crates/lapidesk`: aplicación de Windows (ventana `tao` + `wry` con WebView2), captura DXGI/GDI por bloques, `SendInput`, hook de teclas OS, sincronización de portapapeles/archivos, audio WASAPI, bandeja del sistema, actualizador automático y soporte de Servicio de Windows.
 
 ## Licencia
 
